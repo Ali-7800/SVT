@@ -21,3 +21,4 @@ from svt.data.unit_collections import (
     MiscUnits,
 )
 from svt.data.measured_data import Measured
+from svt.dashboard.dashboard import Dashboard

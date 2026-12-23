@@ -125,7 +125,27 @@ figure.plotCurve(lambda t: Measured.Curve(...), "simulation")
 figure.animate(times=[frame / 20 for frame in range(100)], fps=20, time_unit=SI.s())
 ```
 
-The `figure` attribute holds the underlying matplotlib or plotly figure, for example to show it in Dash with `dcc.Graph(figure=figure.figure)`. See `examples/PlottingExample` for all three kinds of plots.
+Both kinds of figure can go on a [dashboard](#dashboards) with `add_plot`, and their `figure` attribute holds the underlying matplotlib or plotly figure. See `examples/PlottingExample` for all three kinds of plots.
+
+### Dashboards
+
+`Dashboard` puts scenes and plots together on one page, using [Dash](https://dash.plotly.com/):
+
+```python
+from svt import Dashboard
+
+dashboard = Dashboard("Pendulum")
+dashboard.add_scene(scene, times=[frame / 20 for frame in range(100)], title="Motion")
+dashboard.add_plot(figure, title="Energy", follow_time=True)
+dashboard.run()  # open http://127.0.0.1:8050
+```
+
+- `add_scene` shows a scene as in `render_interactive`. Playing or scrubbing one scene moves every other scene to the same time.
+- `add_plot` takes a plotly figure, which stays interactive, or a matplotlib figure, which is shown as an image. With `follow_time=True`, a plotly figure marks the current time of the scenes on its x axis.
+- `add_image` shows an image file, such as a frame rendered with POV-Ray, and `add_text` shows Markdown.
+- `add_component` takes any Dash component, and `dashboard.app` is the Dash app, so you can add your own controls and callbacks.
+
+Panels fill a grid of 12 columns in the order you add them, and `width` sets how many columns a panel takes. See `examples/DashboardExample` for a complete dashboard.
 
 ### Available objects
 
