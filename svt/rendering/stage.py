@@ -97,7 +97,7 @@ class Stage:
         Methods
         -------
         _color2str : str
-            Change triplet tuple (or list) of color into rgb string.
+            Change triplet (list, tuple or array) of color into rgb string.
         _position2str : str
             Change triplet tuple (or list) of position vector into string.
         _fmt_floats, _fmt_ints, _pov_block : POV-Ray `mesh2` block builders
@@ -131,7 +131,7 @@ class Stage:
         def _color2str(self, color):
             if isinstance(color, str):
                 return color
-            elif isinstance(color, list) and len(color) == 3:
+            elif len(color) == 3:
                 # RGB
                 return "rgb<{},{},{}>".format(*color)
             else:

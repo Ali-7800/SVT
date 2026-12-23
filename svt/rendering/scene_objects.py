@@ -283,6 +283,7 @@ class Mesh(Scene.Object):
         POV-Ray's mesh2 grammar is positional, not keyword-order-independent:
         blocks must appear as vertex_vectors -> normal_vectors -> uv_vectors
         -> texture_list -> face_indices -> uv_indices -> texture {...}
+        -> no_shadow
         (each block after vertex_vectors/face_indices is optional, but present
         blocks must stay in this relative order or POV-Ray's parser errors out
         expecting the next block in sequence).
@@ -366,6 +367,8 @@ class Mesh(Scene.Object):
             )
             sections.append(self._generate_image_map_texture(time))
 
+        if not self.shadow:
+            sections.append("no_shadow")
         sections.append("\n}")
         self.str = "\n".join(sections)
 
@@ -392,7 +395,7 @@ class Mesh(Scene.Object):
     def _generate_texture_list(self, time, use_face_colors):
         """texture_list block for the non-image-map case (per-face colors or a single texture)."""
         if use_face_colors:
-            color_list = self.face_color.list(time)
+            color_list = np.asarray(self.face_color.list(time))
             n_colors = color_list.shape[-1]
             items = [f"\ntexture_list {{\n{n_colors}"]
             for idx in range(n_colors):
