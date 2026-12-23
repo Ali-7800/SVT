@@ -7,6 +7,7 @@ from svt.rendering.utils import (
     TimeIndexN,
     TimeIndexMN,
     _bool_property,
+    sample_properties,
     sf,
 )
 
@@ -56,6 +57,13 @@ class SphereSweep(Scene.Object):
             time,
         )
 
+    def generate_data(self, times):
+        return {
+            **self._generate_common_data("sphere_sweep", times),
+            **sample_properties(self, ["position", "radius"], times),
+            "interpolation_method": self.interpolation_method,
+        }
+
 
 class Sphere(Scene.Object):
     """A single sphere primitive.
@@ -75,6 +83,12 @@ class Sphere(Scene.Object):
         r = self.radius(time)
         row = f"{self._fmt_vec(x, self.precision)},{sf(r, self.precision)}"
         self.str = self._primitive_script("sphere", None, [row], time)
+
+    def generate_data(self, times):
+        return {
+            **self._generate_common_data("sphere", times),
+            **sample_properties(self, ["position", "radius"], times),
+        }
 
 
 class Cylinder(Scene.Object):
@@ -102,6 +116,14 @@ class Cylinder(Scene.Object):
         )
         self.str = self._primitive_script("cylinder", None, [row], time)
 
+    def generate_data(self, times):
+        return {
+            **self._generate_common_data("cylinder", times),
+            **sample_properties(
+                self, ["start_position", "end_position", "radius"], times
+            ),
+        }
+
 
 class Plane(Scene.Object):
     """An infinite plane defined by a normal vector and a signed distance.
@@ -121,6 +143,12 @@ class Plane(Scene.Object):
         d = self.distance(time)
         row = f"{self._fmt_vec(n, self.precision)},{sf(d, self.precision)}"
         self.str = self._primitive_script("plane", None, [row], time)
+
+    def generate_data(self, times):
+        return {
+            **self._generate_common_data("plane", times),
+            **sample_properties(self, ["normal", "distance"], times),
+        }
 
 
 class Cone(Scene.Object):
@@ -156,6 +184,17 @@ class Cone(Scene.Object):
         )
         rows = [row, "open"] if self.open else [row]
         self.str = self._primitive_script("cone", None, rows, time)
+
+    def generate_data(self, times):
+        return {
+            **self._generate_common_data("cone", times),
+            **sample_properties(
+                self,
+                ["base_position", "base_radius", "cap_position", "cap_radius"],
+                times,
+            ),
+            "open": self.open,
+        }
 
 
 class Mesh(Scene.Object):
@@ -329,6 +368,26 @@ class Mesh(Scene.Object):
 
         sections.append("\n}")
         self.str = "\n".join(sections)
+
+    def generate_data(self, times):
+        if self.image_map.path != "" and self.uv_vectors is None:
+            raise AttributeError("uv_vectors must be provided when image map is set")
+
+        data = {
+            **self._generate_common_data("mesh", times),
+            **sample_properties(self, ["vertices", "faces_indices"], times),
+            "vertex_normals": None,
+            "uv_vectors": None,
+            "face_color": None,
+        }
+        for name in ("vertex_normals", "uv_vectors"):
+            if getattr(self, name) is not None:
+                data.update(sample_properties(self, [name], times))
+        if self.face_color.indices is not None:
+            data["face_color"] = sample_properties(
+                self.face_color, ["list", "indices"], times
+            )
+        return data
 
     def _generate_texture_list(self, time, use_face_colors):
         """texture_list block for the non-image-map case (per-face colors or a single texture)."""
