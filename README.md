@@ -96,6 +96,37 @@ scene.export_json("my_scene", times=[frame / 20 for frame in range(100)])  # my_
 
 A fixed value is stored once, and a function of time is stored as `{"frames": [...]}` with one entry per time. Image and bump maps are stored as file paths, so serve those files next to the viewer. `Scene.generate_data` returns the same data as a dictionary, and its docstring describes the format.
 
+### Plots with units
+
+Figures plot measured data in the units you choose. Data in any compatible unit is converted for you, so datasets recorded in different units can share one figure:
+
+```python
+import numpy as np
+from svt import SI, MatplotlibFigure, Measured
+
+figure = MatplotlibFigure(x_unit=SI.m("m"), y_unit=SI.Pa("M"), title="Tensile test")
+curve = Measured.Curve(
+    x=Measured(np.array([0, 1e-4, 2e-4]), SI.m()),
+    y=Measured(np.array([0, 2e8, 3e8]), SI.Pa()),
+)
+figure.plotCurve(curve, "steel", x_label="Extension", y_label="Stress")  # mm and MPa
+figure.save_image("tensile_test.png")
+```
+
+`plotPoint`, `plotCurve`, `plotSurface` and `plotCurvesAsShadedRegion` work the same on both kinds of figure. Add a `z_unit` for a 3D figure.
+
+- `MatplotlibFigure` makes images with `save_image` and videos with `save_video`. Pass `axes=` to draw on axes of your own.
+- `PlotlyFigure` makes interactive plots that you can zoom, rotate and hover. `save_html` writes a page that opens without an internet connection.
+
+As with scenes, you can pass a function of time instead of data. `animate` chooses the times to show, which gives a video with matplotlib, and a play button and time slider with plotly:
+
+```python
+figure.plotCurve(lambda t: Measured.Curve(...), "simulation")
+figure.animate(times=[frame / 20 for frame in range(100)], fps=20, time_unit=SI.s())
+```
+
+The `figure` attribute holds the underlying matplotlib or plotly figure, for example to show it in Dash with `dcc.Graph(figure=figure.figure)`. See `examples/PlottingExample` for all three kinds of plots.
+
 ### Available objects
 
 - **Primitives**: `Sphere`, `Cylinder`, `Cone`, `Plane`, `SphereSweep`, `Mesh`
