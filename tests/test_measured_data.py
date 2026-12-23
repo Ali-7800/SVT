@@ -262,7 +262,8 @@ def test_numpy_functions():
     assert_measured(line, [0, 5, 10], MM)
     x, y = array([0, 1], SI.s("m")), array([2, 4], SI.N())
     assert_measured(np.interp(Measured(5e-4, SI.s()), x, y), 3.0, SI.N())
-    assert np.isclose(np.trapezoid(y, x), Measured(0.003, SI.N() * SI.s()))
+    integrate = getattr(np, "trapezoid", None) or np.trapz  # renamed in NumPy 2
+    assert np.isclose(integrate(y, x), Measured(0.003, SI.N() * SI.s()))
     assert np.allclose(np.gradient(y, x), Measured(2000.0, SI.N() / SI.s()))
     where = np.where([True, False], array([1, 1], SI.m()), Measured(5.0, MM))
     assert_measured(where, [1, 0.005], SI.m())
