@@ -9,6 +9,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from svt.rendering.packing import pack_data
+
 _VIEWER_DIRECTORY = Path(__file__).parent / "viewer"
 
 
@@ -60,8 +62,9 @@ def build_page(data, title, max_image_size):
         if item[name] is not None
     }
     images = {path: _embed_image(path, max_image_size) for path in sorted(paths)}
+    packed, blocks = pack_data(data)
     scene_json = json.dumps(
-        {**data, "images": images}, allow_nan=False, separators=(",", ":")
+        {**packed, "images": images}, allow_nan=False, separators=(",", ":")
     )
 
     def read(name):
@@ -71,11 +74,15 @@ def build_page(data, title, max_image_size):
         "title": html.escape(title),
         # Keeps text such as an object named "</script>" from ending the element
         "data": scene_json.replace("<", "\\u003c"),
+        "blocks": "\n".join(
+            f'<script type="text/plain" class="scene-block">{block}</script>'
+            for block in blocks
+        ),
         "three": read("three.min.js"),
         "viewer": read("viewer.js"),
     }
     return re.sub(
-        r"\{\{(title|data|three|viewer)\}\}",
+        r"\{\{(title|data|blocks|three|viewer)\}\}",
         lambda match: parts[match.group(1)],
         read("template.html"),
     )

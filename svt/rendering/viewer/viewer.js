@@ -16,16 +16,110 @@
   const data = JSON.parse(element("scene-data").textContent);
   const vec = (values) => new THREE.Vector3(...values);
 
-  /** Value of an exported property at a frame, see Scene.generate_data. */
-  const at = (property, frame) =>
-    property !== null && typeof property === "object" && "frames" in property
-      ? property.frames[frame]
-      : property;
+  // --- Data: arrays packed by svt/rendering/packing.py -----------------------
 
-  const isAnimated = (value) =>
-    value !== null &&
-    typeof value === "object" &&
-    ("frames" in value || (!Array.isArray(value) && Object.values(value).some(isAnimated)));
+  /** An array of numbers, with one entry per frame if it is animated. */
+  class PackedArray {
+    constructor({ shape, animated }, values) {
+      this.animated = animated;
+      this.shape = animated ? shape.slice(1) : shape;
+      this.size = this.shape.reduce((product, n) => product * n, 1);
+      this.values = values;
+    }
+
+    /** The numbers of a frame in one flat array. */
+    flat(frame) {
+      const start = this.animated ? frame * this.size : 0;
+      return this.values.subarray(start, start + this.size);
+    }
+
+    /** The numbers of a frame as a number, list or list of rows. */
+    at(frame) {
+      const flat = this.flat(frame);
+      if (this.shape.length === 0) return flat[0];
+      if (this.shape.length === 1) return Array.from(flat);
+      const [rows, columns] = this.shape;
+      return Array.from({ length: rows }, (_, i) =>
+        Array.from(flat.subarray(i * columns, (i + 1) * columns)),
+      );
+    }
+  }
+
+  async function readBlock(node) {
+    const text = atob(node.textContent);
+    node.remove(); // the text is no longer needed, so free its memory
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i);
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  function readArray(reference, bytes) {
+    const { packed, shape, order, offset, step } = reference;
+    const [, start, planes] = packed;
+    const count = shape.reduce((product, n) => product * n, 1);
+    const stride = count / shape[0]; // differences are taken along the first axis
+    const columns = offset.length;
+    const integers = new Float64Array(stride);
+    const changes = new Float64Array(stride);
+    const isIndex = step.every(Number.isInteger) && offset.every((n) => Number.isInteger(n) && n >= 0);
+    const values = isIndex ? new Uint32Array(count) : new Float32Array(count);
+    for (let i = 0, k = 0, column = 0; i < count; i++) {
+      let unsigned = 0;
+      for (let plane = planes - 1; plane >= 0; plane--) {
+        unsigned = unsigned * 256 + bytes[start + plane * count + i];
+      }
+      const difference = unsigned % 2 ? -(unsigned + 1) / 2 : unsigned / 2;
+      changes[k] = order === 2 ? changes[k] + difference : difference;
+      integers[k] += changes[k];
+      values[i] = offset[column] + step[column] * integers[k];
+      if (++k === stride) k = 0;
+      if (++column === columns) column = 0;
+    }
+    return new PackedArray(reference, values);
+  }
+
+  /** Replace the packed arrays in the scene data, one block at a time. */
+  async function unpackData() {
+    const references = [];
+    const collect = (parent) => {
+      for (const [key, value] of Object.entries(parent)) {
+        if (value === null || typeof value !== "object") continue;
+        if (value.packed) (references[value.packed[0]] ||= []).push([parent, key, value]);
+        else collect(value);
+      }
+    };
+    collect(data);
+    const nodes = document.querySelectorAll(".scene-block");
+    for (let i = 0; i < nodes.length; i++) {
+      const bytes = await readBlock(nodes[i]);
+      for (const [parent, key, reference] of references[i]) parent[key] = readArray(reference, bytes);
+    }
+  }
+
+  /** Value of an exported property at a frame, see Scene.generate_data. */
+  function at(property, frame) {
+    if (property instanceof PackedArray) return property.at(frame);
+    if (property !== null && typeof property === "object" && "frames" in property) {
+      return at(property.frames[frame], frame);
+    }
+    return property;
+  }
+
+  /** Like `at`, but with all numbers in one flat array. */
+  function flatAt(property, frame) {
+    if (property instanceof PackedArray) return property.flat(frame);
+    if (property !== null && typeof property === "object" && "frames" in property) {
+      return flatAt(property.frames[frame], frame);
+    }
+    return property === null ? null : property.flat();
+  }
+
+  function isAnimated(value) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    if (value instanceof PackedArray) return value.animated;
+    return "frames" in value || Object.values(value).some(isAnimated);
+  }
 
   // --- Material: POV-Ray's lighting model in a ThreeJS material -------------
 
@@ -481,37 +575,42 @@
   }
 
   function meshGeometry(item, frame) {
-    const vertices = at(item.vertices, frame);
-    const faces = at(item.faces_indices, frame);
-    const vertexNormals = at(item.vertex_normals, frame);
-    const uvs = item.image_map ? at(item.uv_vectors, frame) : null;
-    const palette = !item.image_map && item.face_color ? at(item.face_color.list, frame) : null;
-    const paletteIndices = palette ? at(item.face_color.indices, frame) : null;
+    const vertices = flatAt(item.vertices, frame);
+    const faces = flatAt(item.faces_indices, frame);
+    const vertexNormals = flatAt(item.vertex_normals, frame);
+    const uvs = item.image_map ? flatAt(item.uv_vectors, frame) : null;
+    const palette = !item.image_map && item.face_color ? flatAt(item.face_color.list, frame) : null;
+    const paletteIndices = palette ? flatAt(item.face_color.indices, frame) : null;
 
     // Opaque faces come first, because transparent ones are drawn separately.
-    let order = faces.map((_, i) => i);
-    let opaqueCount = faces.length;
+    const faceCount = faces.length / 3;
+    let order = Array.from({ length: faceCount }, (_, i) => i);
+    let opaqueCount = faceCount;
     if (palette) {
-      const isOpaque = (i) => palette[paletteIndices[i]][3] <= 0;
+      const isOpaque = (i) => palette[4 * paletteIndices[i] + 3] <= 0;
       const opaque = order.filter(isOpaque);
       opaqueCount = opaque.length;
       order = opaque.concat(order.filter((i) => !isOpaque(i)));
     }
 
-    const corners = faces.length * 3;
+    const corners = faceCount * 3;
     const positions = new Float32Array(corners * 3);
     const normals = vertexNormals ? new Float32Array(corners * 3) : null;
     const uvArray = uvs ? new Float32Array(corners * 2) : null;
     const colors = palette ? new Float32Array(corners * 4) : null;
     let corner = 0;
     for (const face of order) {
-      for (const vertex of faces[face]) {
-        positions.set(vertices[vertex], corner * 3);
-        if (normals) normals.set(vertexNormals[vertex], corner * 3);
-        if (uvArray) uvArray.set(uvs[vertex], corner * 2);
-        if (colors) {
-          const [r, g, b, transmit] = palette[paletteIndices[face]];
-          colors.set([r, g, b, 1 - transmit], corner * 4);
+      for (let i = 0; i < 3; i++) {
+        const vertex = faces[3 * face + i];
+        for (let k = 0; k < 3; k++) {
+          positions[3 * corner + k] = vertices[3 * vertex + k];
+          if (normals) normals[3 * corner + k] = vertexNormals[3 * vertex + k];
+          if (colors) colors[4 * corner + k] = palette[4 * paletteIndices[face] + k];
+        }
+        if (colors) colors[4 * corner + 3] = 1 - palette[4 * paletteIndices[face] + 3];
+        if (uvArray) {
+          uvArray[2 * corner] = uvs[2 * vertex];
+          uvArray[2 * corner + 1] = uvs[2 * vertex + 1];
         }
         corner++;
       }
@@ -595,7 +694,7 @@
       placed = true;
       for (const entry of materials) updateMaterial(entry, item, frame);
       // ThreeJS shadows are all or nothing, so mostly transparent objects cast none.
-      mesh.castShadow = item.shadow && item.type !== "plane" && material.opacity > 0.5;
+      mesh.castShadow = item.shadow && item.type !== "plane" && material.opacity > 0.501;
     };
     return { item, mesh, materials, update };
   }
@@ -643,6 +742,7 @@
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.autoUpdate = false;
+    await unpackData();
     const textures = await loadTextures();
 
     const scene = new THREE.Scene();
@@ -661,7 +761,7 @@
     // none, so they are drawn without reflections.
     const reflective = objects.filter(({ item }) => {
       const { reflection } = item.finish;
-      return item.type !== "plane" && (isAnimated(reflection) ? Math.max(...reflection.frames) : reflection) > 0;
+      return item.type !== "plane" && data.times.some((_, i) => at(reflection, i) > 0);
     });
     if (reflective.length > MAX_REFLECTIVE_OBJECTS) {
       console.warn(`Only the first ${MAX_REFLECTIVE_OBJECTS} of ${reflective.length} reflective objects show reflections`);
