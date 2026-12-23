@@ -18,3 +18,11 @@ rm -r node_modules
 ```
 
 `viewer.js` replaces parts of ThreeJS's Phong shader, so check the showcase page after an upgrade.
+
+## Sharing time with a page around it
+
+When the page is shown in an `iframe`, as in `svt.Dashboard`, it exchanges its time with the page around it through `postMessage`:
+
+- It sends `{source: "svt-scene", event, time}`. `event` is `"ready"` once it is loaded, `"control"` when someone plays, pauses or scrubs it, and `"time"` for each frame while it plays.
+- It accepts `{source: "svt-dashboard", event: "time", time}`, which pauses it and shows the frame closest to `time`.
+- Every `"control"` must be answered with `{source: "svt-dashboard", event: "accepted"}`. Until then the viewer ignores the times it receives, because they were sent before the action.
