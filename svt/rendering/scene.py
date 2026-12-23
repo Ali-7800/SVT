@@ -561,7 +561,8 @@ class Scene(Stage):
         Notes
         -----
         - Every frame of a moving object is stored, so long animations of large
-          meshes make large files.
+          meshes make large files. To limit this, arrays are compressed and
+          stored to about one millionth of their range.
         - The result approximates the POV-Ray render. Planes do not show
           reflections, transparent objects cast a full shadow or none, and
           `crand` is ignored. Only the first 8 reflective objects show

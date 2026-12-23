@@ -84,7 +84,7 @@ if __name__ == "__main__":
 scene.render_interactive("my_scene", times=[frame / 20 for frame in range(100)])  # my_scene.html
 ```
 
-The page draws the scene with [ThreeJS](https://threejs.org) and approximates the POV-Ray render. For example, planes do not show reflections, and transparent objects cast either a full shadow or none. Every frame of a moving object is stored in the file, so long animations of large meshes make large files. Image and bump maps are embedded, scaled down to at most `max_image_size` pixels (2048 by default).
+The page draws the scene with [ThreeJS](https://threejs.org) and approximates the POV-Ray render. For example, planes do not show reflections, and transparent objects cast either a full shadow or none. Every frame of a moving object is stored in the file, in compressed form, so long animations of large meshes still make large files. Image and bump maps are embedded, scaled down to at most `max_image_size` pixels (2048 by default).
 
 ### Exporting for the browser
 
