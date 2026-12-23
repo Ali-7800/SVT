@@ -1,415 +1,386 @@
 from svt.data.units import Unit, MiscUnit
+from svt.data import _numpy_support
 from svt._check import Check
 import numpy as np
+from numbers import Real
 from typing import Union
 from scipy import interpolate
 import dill
 
 
 class Measured:
+    """
+    Numbers with a unit. The value is a number or a NumPy array, and the unit is a
+    Unit or a MiscUnit:
+
+        length = Measured(np.array([1.0, 2.0]), SI.m("m"))
+
+    Arithmetic, comparisons and NumPy functions work on measured data in any mix of
+    units and compute the unit of the result. Units that do not match, such as a
+    length plus a time, raise an error. Results of operations on MiscUnits are in SI
+    units, except where the unit stays the same, such as inches plus inches.
+
+    Attributes:
+        value: the numbers in the unit the data was given in or converted to.
+        SI: whether that unit is a Unit. If False, it is a MiscUnit.
+        unit: the Unit of the data, or for a MiscUnit its SI counterpart.
+        misc_unit: the MiscUnit of the data, only if SI is False.
+        SI_value: the numbers in the unit attribute, which can have a prefix.
+        shape: the shape of an array, and 1 for a single number.
+    """
+
     def __init__(self, value, unit: Union[Unit, MiscUnit]):
+        Check.object_class_validity(unit, [Unit, MiscUnit], "unit")
+        Check.object_class_validity(value, self.valid_values(), "value")
+        # multiplying also copies the value, so it is never shared with the caller
         if isinstance(unit, Unit):
-            self.unit = unit
-            Check.object_class_validity(value, self.valid_values(), "value")
-            self.SI_value = value * self.unit.alternate_prefix.multiplier
+            multiplier, self.unit = unit._normalized()
+            self.SI_value = value * multiplier
             self.value = self.SI_value
-            self.unit.alternate_prefix.multiplier = 1.0
-            self.unit.alternate_prefix.power = self.unit.alternate_prefix.SI_power
-            self.unit.prefix = self.unit.prefix_ratio * self.unit.alternate_prefix
-            self.shape = self._shape()
             self.SI = True
-        elif isinstance(unit, MiscUnit):
-            self.unit = unit.SI_unit
+        else:
+            multiplier, self.unit = unit.SI_unit._normalized()
             self.misc_unit = unit
-            Check.object_class_validity(value, self.valid_values(), "value")
-            self.SI_value = (
-                self.misc_unit.convert_to_SI(value)
-                * self.unit.alternate_prefix.multiplier
-            )
-            self.value = value
-            self.unit.alternate_prefix.multiplier = 1.0
-            self.unit.alternate_prefix.power = self.unit.alternate_prefix.SI_power
-            self.unit.prefix = self.unit.prefix_ratio * self.unit.alternate_prefix
+            self.value = value * 1.0
+            self.SI_value = unit.convert_to_SI(self.value) * multiplier
             self.SI = False
-            self.shape = self._shape()
+        self.shape = self._shape()
+
+    @property
+    def display_unit(self):
+        """The Unit or MiscUnit that value is in"""
+        return self.unit if self.SI else self.misc_unit
+
+    def to(self, target):
+        """
+        Returns a copy converted to a Unit, a MiscUnit, the unit of other measured
+        data, or the unit that a Unit.Collection uses for this kind of data. Data
+        that the collection has no units for keeps its unit.
+        """
+        if isinstance(target, Measured):
+            target = target.display_unit
+        elif isinstance(target, Unit.Collection):
+            target = target.unit_for(self.display_unit)
+            if target is None:
+                return self.copy()
+        Check.object_class_validity(target, [Unit, MiscUnit], "target unit")
+        Check.condition(
+            (self.unit == target) > 0,
+            ValueError,
+            "Cannot convert {0} to {1}, the units do not match".format(
+                self.display_unit, target
+            ),
+        )
+        if isinstance(target, Unit):
+            return Measured(self.SI_value * self.unit._ratio_to(target), target)
+        if not self.SI and self.misc_unit == target:
+            return self.copy()
+        SI_value = self.SI_value * self.unit._ratio_to(target.SI_unit)
+        return Measured(target.convert_from_SI(SI_value), target)
+
+    def match_unit_to(
+        self, unit_to_match: Union[Unit.Collection, Unit, MiscUnit], name=None
+    ):
+        """
+        Converts this object in place, see Measured.to for the conversion that
+        returns a copy. With a name, uses the unit of that name in the collection.
+        """
+        if name is not None and isinstance(unit_to_match, Unit.Collection):
+            Check.condition(
+                name in unit_to_match,
+                ValueError,
+                "Given name is not in Unit.Collection",
+            )
+            unit_to_match = unit_to_match[name]
+        self._replace_with(self.to(unit_to_match))
+
+    def _replace_with(self, other):
+        self.__dict__.pop("misc_unit", None)
+        self.__dict__.update(other.__dict__)
 
     def convert_to(self, prefix: str):
         if self.SI:
-            new_unit = self.unit.update_prefix(prefix)
-            return Measured(self.SI_value, new_unit)
+            multiplier, new_unit = self.unit.update_prefix(prefix)._with_SI_prefix()
+            return Measured(self.SI_value * multiplier, new_unit)
         else:
             raise ValueError("Cannot convert non SI unit to different prefix")
 
     def clip(self, min_value=-np.inf, max_value=np.inf):
+        """
+        Returns the elements between two bounds, dropping the others. Bounds are
+        measured data, or numbers in the unit that value is in.
+        """
         if self.shape == 1:
             raise ValueError("Cannot clip Measure of shape 1")
-        else:
-            if isinstance(min_value, (int, float)):
-                lower_bound = self.value >= min_value
-            elif isinstance(min_value, Measured):
-                lower_bound = self >= min_value
-            else:
-                NotImplemented
-            if isinstance(max_value, (int, float)):
-                upper_bound = self.value <= max_value
-            elif isinstance(max_value, Measured):
-                upper_bound = self <= max_value
-            else:
-                NotImplemented
+        lower, upper = [
+            bound if isinstance(bound, Measured) else Measured(bound, self.display_unit)
+            for bound in (min_value, max_value)
+        ]
+        return self[(self >= lower) & (self <= upper)]
 
-            new_value = self.value[lower_bound * upper_bound]
-            if self.SI:
-                return Measured(new_value, self.unit)
-            else:
-                return Measured(new_value, self.misc_unit)
+    # NumPy looks these up to run its functions on Measured objects
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        return _numpy_support.apply_ufunc(Measured, ufunc, method, inputs, kwargs)
+
+    def __array_function__(self, function, types, args, kwargs):
+        return _numpy_support.apply_function(Measured, function, args, kwargs)
+
+    def __array__(self, dtype=None, copy=None):
+        raise TypeError(
+            "Converting a Measured object to a plain array would drop its unit, "
+            "use .value to do that, or Measured.array to join Measured objects"
+        )
 
     def __iter__(self):
         for val in self.value:
-            if self.SI:
-                yield Measured(val, self.unit)
+            yield Measured(val, self.display_unit)
+
+    def __len__(self):
+        return len(self.value)
+
+    def __float__(self):
+        if self.shape != 1 or not self.unit.is_dimensionless():
+            raise TypeError("Only a dimensionless number can be converted to float")
+        return float(self._plain())
+
+    def _plain(self):
+        """The value of dimensionless data as plain numbers"""
+        if not self.unit.is_dimensionless():
+            raise ValueError(
+                "Must be dimensionless, instead it has the unit {0}".format(
+                    self.display_unit
+                )
+            )
+        return self.SI_value * 10.0**self.unit.prefix.power
+
+    @staticmethod
+    def _coerce(first, second):
+        """
+        Returns both operands as Measured objects, or None if they cannot be
+        combined. Plain numbers can only be combined with dimensionless data.
+        """
+        operands = []
+        for operand, other in ((first, second), (second, first)):
+            if isinstance(operand, Measured):
+                operands.append(operand)
+            elif (
+                isinstance(operand, (Real, np.ndarray))
+                and other.unit.is_dimensionless()
+            ):
+                operands.append(Measured(operand, other.unit**0))
             else:
-                yield Measured(val, self.misc_unit)
+                return None
+        return operands
+
+    @staticmethod
+    def _align(first, second, error_msg):
+        """Returns the SI values of both operands in one unit, and that unit"""
+        Check.condition((first.unit == second.unit) > 0, ValueError, error_msg)
+        m1, m2, new_unit = Unit.unify_prefixes(first.unit, second.unit)
+        return m1 * first.SI_value, m2 * second.SI_value, new_unit
+
+    @staticmethod
+    def _same_display_unit(first, second):
+        """Whether both values can be compared without a conversion"""
+        if first.SI != second.SI:
+            return False
+        if not first.SI:
+            return first.misc_unit == second.misc_unit
+        return (first.unit == second.unit) == 1 and (
+            first.unit.alternate_symbol == second.unit.alternate_symbol
+        )
+
+    @staticmethod
+    def _compare(first, second, operation):
+        operands = Measured._coerce(first, second)
+        if operands is None:
+            return NotImplemented
+        first_value, second_value, _ = Measured._align(
+            *operands, "Cannot compare Measured objects of different units"
+        )
+        return operation(first_value, second_value)
 
     def __eq__(self, other):
         """Defines behavior for the equality operator (==)."""
-        if isinstance(other, Measured):
-            if (self.unit == other.unit) > 0:
-                m1, m2, new_unit = Unit.unify_prefixes(self.unit, other.unit)
-                return m1 * self.SI_value == m2 * other.SI_value
-            else:
-                raise ValueError("Cannot compare Measured objects of different units")
-        return NotImplemented
+        return self._compare(self, other, np.equal)
 
     def __ne__(self, other):
         """Defines behavior for the inequality operator (!=)."""
-        return not self.__eq__(other)
+        return self._compare(self, other, np.not_equal)
 
     def __lt__(self, other):
         """Defines behavior for the less-than operator (<)."""
-        if isinstance(other, Measured):
-            if (self.unit == other.unit) > 0:
-                m1, m2, new_unit = Unit.unify_prefixes(self.unit, other.unit)
-                return m1 * self.SI_value < m2 * other.SI_value
-            else:
-                raise ValueError("Cannot compare Measured objects of different units")
-        return NotImplemented
+        return self._compare(self, other, np.less)
 
     def __gt__(self, other):
         """Defines behavior for the greater-than operator (>)."""
-        if isinstance(other, Measured):
-            if (self.unit == other.unit) > 0:
-                m1, m2, new_unit = Unit.unify_prefixes(self.unit, other.unit)
-                return m1 * self.SI_value > m2 * other.SI_value
-            else:
-                raise ValueError("Cannot compare Measured objects of different units")
-        return NotImplemented
+        return self._compare(self, other, np.greater)
 
     def __le__(self, other):
         """Defines behavior for the less-than-or-equal-to operator (<=)."""
-        if isinstance(other, Measured):
-            if (self.unit == other.unit) > 0:
-                m1, m2, new_unit = Unit.unify_prefixes(self.unit, other.unit)
-                return m1 * self.SI_value <= m2 * other.SI_value
-            else:
-                raise ValueError("Cannot compare Measured objects of different units")
-        return NotImplemented
+        return self._compare(self, other, np.less_equal)
 
     def __ge__(self, other):
         """Defines behavior for the greater-than-or-equal-to operator (>=)."""
-        if isinstance(other, Measured):
-            if (self.unit == other.unit) > 0:
-                m1, m2, new_unit = Unit.unify_prefixes(self.unit, other.unit)
-                return m1 * self.SI_value >= m2 * other.SI_value
-            else:
-                raise ValueError("Cannot compare Measured objects of different units")
-        return NotImplemented
+        return self._compare(self, other, np.greater_equal)
 
     def __neg__(self):
-        if self.SI:
-            return Measured(-self.value, self.unit)
-        else:
-            return Measured(-self.value, self.misc_unit)
+        return Measured(-self.value, self.display_unit)
+
+    def __pos__(self):
+        return self.copy()
+
+    def __abs__(self):
+        return Measured(abs(self.value), self.display_unit)
+
+    @staticmethod
+    def _combine(first, second, operation, name):
+        operands = Measured._coerce(first, second)
+        if operands is None:
+            return NotImplemented
+        first, second = operands
+        if (
+            not first.SI
+            and Measured._same_display_unit(first, second)
+            and first.misc_unit.is_linear()
+        ):
+            return Measured(operation(first.value, second.value), first.misc_unit)
+        # Units with an offset, such as °C, always end up here: the difference
+        # between 30 °C and 10 °C is 20 K, and not 20 °C
+        first_value, second_value, new_unit = Measured._align(
+            first,
+            second,
+            "Measured objects must have the same unit symbols and dimensions for "
+            + name,
+        )
+        return Measured(operation(first_value, second_value), new_unit)
 
     def __add__(self, other):
-        if isinstance(other, Measured):
-            if self.SI or other.SI:
-                if (other.unit == self.unit) > 0:
-                    m1, m2, new_unit = Unit.unify_prefixes(self.unit, other.unit)
-                    return Measured(
-                        m1 * self.SI_value + m2 * other.SI_value, new_unit
-                    )  # this will always return the SI unit
-                else:
-                    raise ValueError(
-                        "Measured objects must have the same unit symbols and dimensions for addition"
-                    )
-            elif not self.SI and not other.SI:
-                if self.misc_unit == other.misc_unit:
-                    return Measured(m1 * self.value + m2 * other.value, self.misc_unit)
-                else:
-                    raise ValueError(
-                        "Measured objects must have the same Non SI units for addition"
-                    )
-        return NotImplemented
+        return self._combine(self, other, np.add, "addition")
+
+    def __radd__(self, other):
+        if isinstance(other, Real) and other == 0:  # the built-in sum starts with 0
+            return self.copy()
+        return self._combine(other, self, np.add, "addition")
 
     def __sub__(self, other):
-        if isinstance(other, Measured):
-            if self.SI or other.SI:
-                if (other.unit == self.unit) > 0:
-                    m1, m2, new_unit = Unit.unify_prefixes(self.unit, other.unit)
-                    return Measured(
-                        m1 * self.SI_value - m2 * other.SI_value, new_unit
-                    )  # this will always return the SI unit
-                else:
-                    raise ValueError(
-                        "Measured objects must have the same unit symbols and dimensions for subtraction"
-                    )
-            elif not self.SI and not other.SI:
-                if self.misc_unit == other.misc_unit:
-                    return Measured(self.value - other.value, self.misc_unit)
-                else:
-                    raise ValueError(
-                        "Measured objects must have the same Non SI units for subtraction"
-                    )
-        return NotImplemented
+        return self._combine(self, other, np.subtract, "subtraction")
+
+    def __rsub__(self, other):
+        return self._combine(other, self, np.subtract, "subtraction")
 
     def __mul__(self, other):
         if isinstance(other, Measured):
             return Measured(
                 self.SI_value * other.SI_value, self.unit * other.unit
             )  # this will always return the SI unit
-        elif isinstance(other, (int, float)):
-            if self.SI:
-                return Measured(self.SI_value * other, self.unit)
-            else:
-                return Measured(self.value * other, self.misc_unit)
-
+        elif isinstance(other, (Real, np.ndarray)):
+            return Measured(self.value * other, self.display_unit)
         return NotImplemented
 
     def __rmul__(self, other):
-        if isinstance(other, Measured):
-            return Measured(self.SI_value * other.SI_value, self.unit * other.unit)
-        elif isinstance(other, (int, float)):
-            if self.SI:
-                return Measured(self.SI_value * other, self.unit)
-            else:
-                return Measured(self.value * other, self.misc_unit)
-        return NotImplemented
+        return self.__mul__(other)
 
     def __truediv__(self, other):
         if isinstance(other, Measured):
             return Measured(self.SI_value / other.SI_value, self.unit / other.unit)
-        elif isinstance(other, (int, float)):
-            if self.SI:
-                return Measured(self.SI_value / other, self.unit)
-            else:
-                return Measured(self.value / other, self.misc_unit)
+        elif isinstance(other, (Real, np.ndarray)):
+            return Measured(self.value / other, self.display_unit)
         return NotImplemented
 
     def __rtruediv__(self, other):
-        if isinstance(other, Measured):
-            return Measured(other.SI_value / self.SI_value, other.unit / self.unit)
-        elif isinstance(other, (int, float)):
-            if self.SI:
-                return Measured(other / self.SI_value, 1 / self.unit)
+        if isinstance(other, (Real, np.ndarray)):
+            return Measured(other / self.SI_value, 1 / self.unit)
         return NotImplemented
 
     def __pow__(self, exponent):
-        if isinstance(exponent, int):
-            if self.SI:
-                return Measured(self.SI_value**exponent, self.unit**exponent)
+        if isinstance(exponent, Real):
+            return Measured(self.SI_value**exponent, self.unit**exponent)
         return NotImplemented
 
     def __getitem__(self, key):
-        if self.SI:
-            return Measured(self.SI_value[key], self.unit)
-        else:
-            return Measured(self.value[key], self.misc_unit)
+        return Measured(self.value[key], self.display_unit)
+
+    def _value_of(self, values):
+        """Values to store in this object, converted to its unit if measured"""
+        if isinstance(values, Measured):
+            return values.to(self).value
+        return np.array(values)
+
+    def _set_value(self, value):
+        self._replace_with(Measured(value, self.display_unit))
 
     def __setitem__(self, key, value):
-        if self.SI:
-            self.SI_value[key] = value
-            self.value[key] = value
-        else:
-            self.SI_value[key] = self.misc_unit.convert_to_SI(value)
-            self.value[key] = value
+        self.value[key] = self._value_of(value)
+        if not self.SI:  # otherwise value and SI_value are the same array
+            self.SI_value[key] = self[key].SI_value
 
     def __str__(self):
-        if self.SI:
-            return str(self.SI_value) + self.unit.__str__()
-        else:
-            return str(self.value) + self.misc_unit.symbol.__str__()
+        return "{0} {1}".format(self.value, self.display_unit).rstrip()
+
+    def __repr__(self):
+        return "<Measured {0} {1}>".format(self.value, self.display_unit)
 
     def _shape(self):
-        if isinstance(self.SI_value, (int, float)):
-            return 1
-        elif isinstance(self.SI_value, np.ndarray):
-            return self.SI_value.shape
+        return 1 if np.ndim(self.SI_value) == 0 else self.SI_value.shape
+
+    @property
+    def ndim(self):
+        return np.ndim(self.value)
+
+    @property
+    def size(self):
+        return np.size(self.value)
+
+    @property
+    def T(self):
+        return self.transpose()
 
     def transpose(self):
-        if self.shape == 1:
-            return self.copy()
-        else:
-            if self.SI:
-                return Measured(self.SI_value.T, self.unit)
-            else:
-                return Measured(self.value.T, self.misc_unit)
+        return Measured(np.transpose(self.value), self.display_unit)
+
+    def reshape(self, *shape):
+        return Measured(np.reshape(self.value, shape), self.display_unit)
+
+    def flatten(self):
+        return Measured(np.ravel(self.value), self.display_unit)
+
+    def sum(self, axis=None):
+        return np.sum(self, axis=axis)
+
+    def mean(self, axis=None):
+        return np.mean(self, axis=axis)
+
+    def std(self, axis=None):
+        return np.std(self, axis=axis)
+
+    def min(self, axis=None):
+        return np.min(self, axis=axis)
+
+    def max(self, axis=None):
+        return np.max(self, axis=axis)
 
     def scale(self, factor):
-        if isinstance(factor, (int, float)):
-            self.SI_value *= factor
-            self.value *= factor
-        elif isinstance(factor, Measured):
-            temp = factor * self
-            self.unit = temp.unit
-            self.SI_value = temp.SI_value
-            self.value = temp.value
-            self.shape = temp.shape
-            self.SI = True  # since multiplication with SI always returns an SI value
-        else:
-            return NotImplementedError
+        """Multiplies this object in place"""
+        Check.object_class_validity(factor, [Real, Measured], "factor")
+        self._replace_with(self * factor)
 
     def copy(self):
-        if self.SI:
-            return Measured(self.SI_value, self.unit)
-        else:
-            return Measured(self.value, self.misc_unit)
+        return Measured(self.value, self.display_unit)
 
     def valid_values(self):
-        return [int, float, np.ndarray]
-
-    def match_unit_to(
-        self, unit_to_match: Union[Unit.Collection, Unit, MiscUnit], name=None
-    ):
-        if isinstance(unit_to_match, Unit.Collection):
-            if name is None:
-                if self.unit.dimension.symbol in unit_to_match:
-                    if isinstance(unit_to_match[self.unit.dimension.symbol], Unit):
-                        m1, m2, new_unit = Unit.unify_prefixes_with_second_symbol(
-                            self.unit, unit_to_match[self.unit.dimension.symbol]
-                        )
-                        temp = Measured(m1 * self.SI_value, new_unit)
-                        temp = temp.convert_to(
-                            unit_to_match[
-                                self.unit.dimension.symbol
-                            ].alternate_prefix.symbol
-                        )
-                        self.unit = temp.unit
-                        self.SI_value = temp.SI_value
-                        self.value = temp.value
-                        self.shape = temp.shape
-                        self.SI = (
-                            True  # since addition with SI always returns an SI value
-                        )
-                    else:
-                        temp = Measured(
-                            unit_to_match[self.unit.dimension.symbol].convert_from_SI(
-                                self.SI_value
-                            ),
-                            unit_to_match[self.unit.dimension.symbol],
-                        )  # new Measured with MiscUnit
-                        self.unit = temp.unit
-                        self.SI_value = temp.SI_value
-                        self.value = temp.value
-                        self.shape = temp.shape
-                        self.misc_unit = unit_to_match[self.unit.dimension.symbol]
-                        self.SI = False
-            else:
-                Check.condition(
-                    name in unit_to_match,
-                    ValueError,
-                    "Given name is not in Unit.Collection",
-                )
-                Check.condition(
-                    (unit_to_match[name] == self.unit) > 0,
-                    ValueError,
-                    "Given name does not have units that match",
-                )
-                if isinstance(unit_to_match[name], Unit):
-                    m1, m2, new_unit = Unit.unify_prefixes_with_second_symbol(
-                        self.unit, unit_to_match[name]
-                    )
-                    temp = Measured(m1 * self.SI_value, new_unit)
-                    temp = temp.convert_to(unit_to_match[name].alternate_prefix.symbol)
-                    self.unit = temp.unit
-                    self.SI_value = temp.SI_value
-                    self.value = temp.value
-                    self.shape = temp.shape
-                    self.SI = True  # since addition with SI always returns an SI value
-                else:
-                    temp = Measured(
-                        unit_to_match[name].convert_from_SI(self.SI_value),
-                        unit_to_match[name],
-                    )  # new Measured with unit to match
-                    self.unit = temp.unit
-                    self.SI_value = temp.SI_value
-                    self.value = temp.value
-                    self.shape = temp.shape
-                    self.misc_unit = unit_to_match[name]
-                    self.SI = False
-        elif isinstance(unit_to_match, Unit):
-            Check.condition(
-                (unit_to_match == self.unit) > 0,
-                ValueError,
-                "Given name does not have units that match",
-            )
-            m1, m2, new_unit = Unit.unify_prefixes_with_second_symbol(
-                self.unit, unit_to_match
-            )
-            temp = Measured(m1 * self.SI_value, new_unit)
-            temp = temp.convert_to(unit_to_match.alternate_prefix.symbol)
-            self.unit = temp.unit
-            self.SI_value = temp.SI_value
-            self.value = temp.value
-            self.shape = temp.shape
-            self.SI = True
-        elif isinstance(unit_to_match, MiscUnit):
-            Check.condition(
-                (unit_to_match.SI_unit == self.unit) > 0,
-                ValueError,
-                "Given name does not have units that match",
-            )
-            temp = Measured(
-                unit_to_match.convert_from_SI(self.SI_value), unit_to_match
-            )  # new Measured with MiscUnit
-            self.unit = self.unit
-            self.SI_value = self.SI_value
-            self.value = temp.value
-            self.shape = self.shape
-            self.misc_unit = unit_to_match
-            self.SI = False
-        else:
-            return NotImplementedError
+        return [int, float, np.integer, np.floating, np.ndarray]
 
     def append(self, values):
-        if isinstance(values, (float, int)):
-            values = np.array([values])
-        if self.shape == 1:
-            self.SI_value = np.array([self.SI_value])
-        if self.SI:
-            self.SI_value = np.append(self.SI_value, values)
-            self.value = self.SI_value
-        else:
-            self.SI_value = np.append(
-                self.SI_value, self.misc_unit.convert_to_SI(np.array(values))
-            )
-            self.value = np.append(self.value, np.array(values))
-        self.shape = self._shape()
+        """
+        Adds values to the end in place. Plain numbers are taken to be in the unit
+        that value is in, and measured data is converted to it.
+        """
+        self._set_value(np.append(self.value, self._value_of(values)))
 
     def vstack(self, values):
-        if isinstance(values, (float, int)):
-            values = np.array([values])
-        if self.shape == 1:
-            self.SI_value = np.array([self.SI_value])
-
-        if self.SI:
-            self.SI_value = np.vstack((self.SI_value, values))
-            self.value = self.SI_value
-        else:
-            self.SI_value = np.vstack(
-                (self.SI_value, self.misc_unit.convert_to_SI(np.array(values)))
-            )
-            self.value = np.vstack((self.value, np.array(values)))
-        self.shape = self._shape()
+        """Adds rows in place, see append for the unit of the values"""
+        self._set_value(np.vstack((self.value, self._value_of(values))))
 
     @staticmethod
     def empty(shape, unit):
@@ -417,9 +388,39 @@ class Measured:
 
     @staticmethod
     def array(elements: list, unit):
-        return Measured(np.array(elements), unit)
+        """
+        Creates measured data from a list. Elements that are Measured objects are
+        converted to the unit, so they can be in a mix of units, and other elements
+        are taken to be in it already.
+        """
+        Check.object_class_validity(unit, [Unit, MiscUnit], "unit")
+
+        def value_of(element):
+            if isinstance(element, Measured):
+                return Measured._value_in(element, unit)
+            if isinstance(element, (list, tuple)):
+                return [value_of(i) for i in element]
+            return element
+
+        return Measured(np.array(value_of(list(elements))), unit)
+
+    @staticmethod
+    def _value_in(measured, unit):
+        """
+        The value in exactly this unit. The value attribute differs from it for
+        units whose prefix cannot be written, such as 1e4 m.
+        """
+        converted = measured.to(unit)
+        if isinstance(unit, Unit):
+            return converted.SI_value * converted.unit._ratio_to(unit)
+        return converted.value
 
     class Collection:
+        """
+        Named measured data, which can be of different units. Components are
+        attributes, and iterating goes over them in the order they were given.
+        """
+
         def __init__(self, **kwargs) -> None:
             self.shape = None
             self.keys = []
@@ -428,16 +429,73 @@ class Measured:
         def append(self, **kwargs):
             for key in kwargs.keys():
                 Check.object_class(kwargs[key], Measured, "keyword argument/component")
+                Check.condition(
+                    key not in ("shape", "keys") and not hasattr(type(self), key),
+                    ValueError,
+                    "{0} cannot be the name of a component".format(key),
+                )
                 self._shape_check(kwargs[key])
                 setattr(self, key, kwargs[key])
-            self.keys += kwargs.keys()
+                if key not in self.keys:
+                    self.keys.append(key)
 
         def __len__(self):
             return len(self.keys)
 
+        def __iter__(self):
+            for key in self.keys:
+                yield getattr(self, key)
+
+        def __getitem__(self, key):
+            """Returns a component by its name or its position"""
+            if isinstance(key, str):
+                Check.validity(key, "component", self.keys)
+                return getattr(self, key)
+            return getattr(self, self.keys[key])
+
+        def __repr__(self):
+            return "<{0} {1}>".format(
+                type(self).__name__,
+                ", ".join("{0}={1!r}".format(key, self[key]) for key in self.keys),
+            )
+
         def _shape_check(self, data):
             # any Measured object can be appended to a Collection
             pass
+
+        def copy(self):
+            return self._with_components([component.copy() for component in self])
+
+        def _with_components(self, components):
+            new = type(self).__new__(type(self))
+            new.shape = self.shape
+            new.keys = list(self.keys)
+            for key, component in zip(self.keys, components):
+                setattr(new, key, component)
+            return new
+
+        def to(self, target=None, **units):
+            """
+            Returns a copy with converted units. The target is a Unit.Collection,
+            another Measured.Collection whose components of the same name set the
+            units, or one unit for every component. Keyword arguments set the unit
+            of single components instead, and the rest keep theirs without a target:
+
+                curve.to(other_curve)
+                curve.to(x=SI.s("m"), y=MiscUnits.celsius())
+            """
+            for key in units:
+                Check.validity(key, "component", self.keys)
+            components = []
+            for key in self.keys:
+                component_target = units.get(key, target)
+                if isinstance(component_target, Measured.Collection):
+                    component_target = getattr(component_target, key, None)
+                if component_target is None:
+                    components.append(self[key].copy())
+                else:
+                    components.append(self[key].to(component_target))
+            return self._with_components(components)
 
         def save_to(self, name: str, folder="/"):
             Check.condition(
@@ -513,146 +571,129 @@ class Measured:
 
         @staticmethod
         def find_common_range(first_curve, second_curve, axis="x"):
+            """
+            Returns the start and end of the range that both curves cover on an axis,
+            in SI units
+            """
             Check.object_class(first_curve, Measured.Curve, "First Curve")
             Check.object_class(second_curve, Measured.Curve, "Second Curve")
             Check.validity(axis, "Axis", ["x", "y", "z"])
-            first_axis = getattr(first_curve, axis).copy()
-            second_axis = getattr(second_curve, axis).copy()
-            Check.condition(
-                (first_axis.unit == second_axis.unit) > 0,
-                ValueError,
+            first_values, second_values, unit = Measured._align(
+                getattr(first_curve, axis),
+                getattr(second_curve, axis),
                 "Curve axes units must match to find common axis",
             )
-            if second_axis.SI:
-                first_axis += Measured(
-                    0, second_axis.unit
-                )  # this converts to SI if possible
-            if first_axis.SI:
-                second_axis += Measured(
-                    0, first_axis.unit
-                )  # this converts to SI if possible
-            return max(min(first_axis), min(second_axis)), min(
-                max(first_axis), max(second_axis)
+            return (
+                Measured(max(first_values.min(), second_values.min()), unit),
+                Measured(min(first_values.max(), second_values.max()), unit),
             )
 
         @staticmethod
         def find_common_axis(first_curve, second_curve, axis="x"):
+            """
+            Returns the points of both curves on an axis that are in the range that
+            both curves cover, in SI units
+            """
             range_min, range_max = Measured.Curve.find_common_range(
-                first_curve, second_curve
+                first_curve, second_curve, axis
             )
-            first_axis = getattr(first_curve, axis).clip(range_min, range_max)
-            second_axis = getattr(second_curve, axis).clip(range_min, range_max)
-            second_axis += Measured(
-                0, first_axis.unit
-            )  # this converts to SI if possible
-            first_axis += Measured(
-                0, second_axis.unit
-            )  # this converts to SI if possible
-            common_axis = np.array(
-                sorted(list(set(first_axis.value).union(set(second_axis.value))))
+            Check.condition(
+                range_min <= range_max, ValueError, "The curves have no common range"
             )
-            return Measured(common_axis, first_axis.unit)  # this will always return SI
+            first_values, second_values, unit = Measured._align(
+                getattr(first_curve, axis), getattr(second_curve, axis), ""
+            )
+            values = np.union1d(first_values, second_values)
+            # converting units rounds, so points that are the same in both curves can
+            # differ in the last digits, and points on the ends can be just outside
+            tolerance = 1e-12 * np.max(np.abs(values))
+            lower, upper = range_min.SI_value, range_max.SI_value
+            values = values[
+                (values >= lower - tolerance) & (values <= upper + tolerance)
+            ]
+            values = np.clip(values, lower, upper)
+            is_new = np.append(True, np.diff(values) > tolerance)
+            return Measured(values[is_new], unit)
 
         @staticmethod
         def interpolate_based_on_new_x(curve, new_x_axis):
+            """
+            Returns the curve interpolated at new x values, in the units of the curve
+            """
             Check.object_class(new_x_axis, Measured, "New x-axis")
             Check.condition(
                 (curve.x.unit == new_x_axis.unit) > 0,
                 ValueError,
                 "New x axis units must match Measured.Curve x to interpolate",
             )
-            if curve.x.SI:
-                new_x_axis.match_unit_to(curve.x.unit)
-            else:
-                new_x_axis.match_unit_to(curve.x.misc_unit)
-            new_y_value = interpolate.interp1d(curve.x.value, curve.y.value, axis=0)(
-                new_x_axis.value
+            new_x_axis = new_x_axis.to(curve.x)
+            new_x_values = new_x_axis.value
+            # rounding when units are converted can move the ends just outside
+            lower, upper = curve.x.value.min(), curve.x.value.max()
+            tolerance = 1e-9 * max(abs(lower), abs(upper))
+            within = np.clip(new_x_values, lower, upper)
+            new_x_values = np.where(
+                np.abs(within - new_x_values) <= tolerance, within, new_x_values
             )
-            if len(curve) == 2:
-                return Measured.Curve(
-                    x=new_x_axis, y=Measured(new_y_value, curve.y.unit)
+            components = [Measured(new_x_values, curve.x.display_unit)]
+            for component in list(curve)[1:]:
+                interpolated = interpolate.interp1d(
+                    curve.x.value, component.value, axis=0
+                )(new_x_values)
+                components.append(Measured(interpolated, component.display_unit))
+            return Measured.Curve(*components)
+
+        @staticmethod
+        def _combine_on_common_x(first_curve, second_curve, operation, name):
+            Check.object_class(first_curve, Measured.Curve, "First Curve")
+            Check.object_class(second_curve, Measured.Curve, "Second Curve")
+            if (len(first_curve) != 2) or (len(second_curve) != 2):
+                raise ValueError(
+                    "Both curves must be 2D for {0} operation".format(name)
                 )
-            else:
-                new_z_values = interpolate.interp1d(
-                    curve.x.value, curve.z.value, axis=0
-                )(new_x_axis.value)
-                return Measured.Curve(
-                    x=new_x_axis,
-                    y=Measured(new_y_value, curve.y.unit),
-                    z=Measured(new_z_values, curve.z.unit),
-                )
+            new_x_axis = Measured.Curve.find_common_axis(first_curve, second_curve, "x")
+            first_y, second_y = [
+                Measured.Curve.interpolate_based_on_new_x(curve, new_x_axis).y
+                for curve in (first_curve, second_curve)
+            ]
+            return Measured.Curve(
+                x=new_x_axis.to(second_curve.x), y=operation(first_y, second_y)
+            )
 
         @staticmethod
         def min(first_curve, second_curve):
-            Check.object_class(first_curve, Measured.Curve, "First Curve")
-            Check.object_class(second_curve, Measured.Curve, "Second Curve")
-            if (len(first_curve) == 2) and (len(second_curve) == 2):
-                new_x_axis = Measured.Curve.find_common_axis(
-                    first_curve, second_curve, "x"
-                )
-                new_first_curve = Measured.Curve.interpolate_based_on_new_x(
-                    first_curve, new_x_axis
-                )
-                new_second_curve = Measured.Curve.interpolate_based_on_new_x(
-                    second_curve, new_x_axis
-                )
-                new_second_curve.y += Measured(
-                    0, first_curve.y.unit
-                )  # this converts to SI if possible
-                new_first_curve.y += Measured(
-                    0, second_curve.y.unit
-                )  # this converts to SI if possible
-                new_y_values = np.zeros_like(new_x_axis.value)
-                new_y_values[new_first_curve.y <= new_second_curve.y] = (
-                    new_first_curve.y.value[new_first_curve.y <= new_second_curve.y]
-                )
-                new_y_values[new_first_curve.y >= new_second_curve.y] = (
-                    new_second_curve.y.value[new_first_curve.y >= new_second_curve.y]
-                )
-                return Measured.Curve(
-                    x=new_x_axis, y=Measured(new_y_values, new_first_curve.y.unit)
-                )
-            else:
-                raise ValueError("Both curves must be 2D for min operation")
+            """
+            Returns the lower envelope of two curves on their common x range. x is in
+            the unit of the second curve, and y is in SI units unless both curves
+            have the same y unit.
+            """
+            return Measured.Curve._combine_on_common_x(
+                first_curve, second_curve, np.minimum, "min"
+            )
 
         @staticmethod
         def max(first_curve, second_curve):
-            Check.object_class(first_curve, Measured.Curve, "First Curve")
-            Check.object_class(second_curve, Measured.Curve, "Second Curve")
-            if (len(first_curve) == 2) and (len(second_curve) == 2):
-                new_x_axis = Measured.Curve.find_common_axis(
-                    first_curve, second_curve, "x"
-                )
-                new_first_curve = Measured.Curve.interpolate_based_on_new_x(
-                    first_curve, new_x_axis
-                )
-                new_second_curve = Measured.Curve.interpolate_based_on_new_x(
-                    second_curve, new_x_axis
-                )
-                new_second_curve.y += Measured(
-                    0, first_curve.y.unit
-                )  # this converts to SI if possible
-                new_first_curve.y += Measured(
-                    0, second_curve.y.unit
-                )  # this converts to SI if possible
-                new_y_values = np.zeros_like(new_x_axis.value)
-                new_y_values[new_first_curve.y >= new_second_curve.y] = (
-                    new_first_curve.y.value[new_first_curve.y >= new_second_curve.y]
-                )
-                new_y_values[new_first_curve.y <= new_second_curve.y] = (
-                    new_second_curve.y.value[new_first_curve.y <= new_second_curve.y]
-                )
-                return Measured.Curve(
-                    x=new_x_axis, y=Measured(new_y_values, new_first_curve.y.unit)
-                )
-            else:
-                raise ValueError("Both curves must be 2D for min operation")
+            """Returns the upper envelope of two curves, see Measured.Curve.min"""
+            return Measured.Curve._combine_on_common_x(
+                first_curve, second_curve, np.maximum, "max"
+            )
 
     class Surface(Collection):
+        """
+        2 or 3 arrays of the same shape. For a surface over a grid, x and y can also
+        be the 1D axes of the columns and rows of a 2D z.
+        """
+
         def __init__(self, x, y, z=None) -> None:
             if z is None:
                 Measured.Collection.__init__(self, x=x, y=y)
             else:
+                if (
+                    all(isinstance(i, Measured) for i in (x, y, z))
+                    and x.ndim == y.ndim == 1
+                    and z.shape == (y.size, x.size)
+                ):
+                    x, y = np.meshgrid(x, y)
                 Measured.Collection.__init__(
                     self,
                     x=x,
@@ -661,13 +702,13 @@ class Measured:
                 )
 
         def _shape_check(self, data):
-            if self.shape == None:
+            if self.shape is None:
                 Check.condition(
                     data.shape != 1,
                     ValueError,
                     "Must have more than one point for Surface",
                 )
-                self.shape == data.shape
+                self.shape = data.shape
             else:
                 Check.condition(
                     self.shape == data.shape,
