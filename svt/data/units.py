@@ -2,6 +2,9 @@
 This module includes classes for managing physical units.
 """
 
+from fractions import Fraction
+from numbers import Real
+
 import numpy as np
 from svt._check import Check
 
@@ -47,20 +50,86 @@ class Unit:
                 return 0
         elif isinstance(other, MiscUnit):
             return other.SI_unit == self
-        else:
-            NotImplemented
+        return NotImplemented
 
     def __str__(self):
-        return self.alternate_prefix.__str__() + self.alternate_symbol.__str__()
+        return self._write(self.alternate_prefix, self.alternate_symbol)
+
+    def __repr__(self):
+        return "<Unit {0}>".format(self)
 
     def full_symbol(self):
-        return self.prefix.__str__() + self.symbol.__str__()
+        return self._write(self.prefix, self.symbol)
 
     def plot_symbol(self):
         return "${0}$".format(
-            self.alternate_prefix.__str__()
-            + self.alternate_symbol._symbol_with_powers()
+            self._write(self.alternate_prefix, self.alternate_symbol, powers=True)
         )
+
+    def is_dimensionless(self):
+        return len(self.dimension) == 0
+
+    @staticmethod
+    def _attach_prefix(prefix, symbol):
+        """
+        Puts the prefix on the symbols it belongs to. A prefix on a repeated
+        symbol is raised to the same power as the symbol, so 1e-6 m*m is mm*mm and
+        not µ(m*m). Returns None if no SI prefix can write the prefix's power.
+        """
+        numerator, denominator = list(symbol.numerator), list(symbol.denominator)
+        power = prefix.power
+        if power == 0:
+            return numerator, denominator, ""
+        if len(set(numerator)) > 1:
+            if prefix.multiplier == 1.0:
+                return numerator, denominator, prefix.symbol
+            return None
+        prefixed = numerator if numerator else denominator
+        if len(prefixed) == 0:
+            return None
+        share = power / len(prefixed) if numerator else -power / len(prefixed)
+        if share not in Unit.Prefix.SI_powers():
+            return None
+        index = Unit.Prefix._find_closest_SI_power_index(share)
+        prefixed[:] = [Unit.Prefix.SI_prefixes()[index] + i for i in prefixed]
+        return numerator, denominator, ""
+
+    @staticmethod
+    def _write(prefix, symbol, powers=False):
+        write = Unit._write_quotient_with_powers if powers else Unit._write_quotient
+        attached = Unit._attach_prefix(prefix, symbol)
+        if attached is not None:
+            numerator, denominator, prefix_symbol = attached
+            return prefix_symbol + write(numerator, denominator)
+        factor = ("10^{{{0:g}}}" if powers else "10^{0:g}").format(prefix.power)
+        if len(symbol.numerator) > 0:
+            return factor + "*" + write(symbol.numerator, symbol.denominator)
+        if len(symbol.denominator) > 0:
+            return factor + write([], symbol.denominator)[1:]
+        return factor
+
+    def _normalized(self):
+        """
+        Returns a multiplier and a unit whose prefix can be written exactly, such
+        that a value in this unit times the multiplier is in the returned unit
+        """
+        if self._attach_prefix(self.alternate_prefix, self.alternate_symbol):
+            return 1.0, self
+        return self._with_SI_prefix()
+
+    def _with_SI_prefix(self):
+        prefix = Unit.Prefix(self.alternate_prefix.symbol)
+        return self.alternate_prefix.multiplier, Unit(
+            self.symbol,
+            self.dimension,
+            prefix * self.prefix_ratio,
+            self.alternate_symbol,
+            prefix,
+        )
+
+    def _ratio_to(self, other):
+        """Multiplier that takes values in this unit to a unit that matches it"""
+        return 10.0 ** (self.prefix.power - other.prefix.power)
 
     def _has_alternate_symbol(self):
         return not (self.alternate_symbol == self.symbol)
@@ -75,7 +144,7 @@ class Unit:
                 self.alternate_symbol,
                 new_prefix / self.prefix_ratio,
             )
-        NotImplemented
+        return NotImplemented
 
     def update_prefix(self, new_prefix: str):
         prefix = self.alternate_prefix.convert_to(new_prefix)
@@ -141,12 +210,19 @@ class Unit:
         return NotImplemented
 
     def __pow__(self, exponent):
-        if isinstance(exponent, int):
+        if isinstance(exponent, Real):
+            symbol = self.symbol**exponent
+            dimension = self.dimension**exponent
+            prefix = self.prefix**exponent
+            try:
+                alternate_symbol = self.alternate_symbol**exponent
+            except ValueError:  # such as the square root of J/kg, which is m/s
+                return Unit(symbol, dimension, prefix)
             return Unit(
-                self.symbol**exponent,
-                self.dimension**exponent,
-                self.prefix**exponent,
-                self.alternate_symbol**exponent,
+                symbol,
+                dimension,
+                prefix,
+                alternate_symbol,
                 self.alternate_prefix**exponent,
             )
         return NotImplemented
@@ -162,10 +238,10 @@ class Unit:
 
     @staticmethod
     def _simplify(numerator: list, denominator: list):
-        common_elements = list(set(numerator).intersection(denominator))
-        for common_dimension in common_elements:
-            numerator.remove(common_dimension)
-            denominator.remove(common_dimension)
+        for element in list(numerator):
+            if element in denominator:
+                numerator.remove(element)
+                denominator.remove(element)
 
     @staticmethod
     def _write_product_symbol(product_list: list):
@@ -181,13 +257,16 @@ class Unit:
 
     @staticmethod
     def _write_product_with_powers_symbol(product_list: list):
-        powers_list = [(x, product_list.count(x)) for x in set(product_list)]
+        # dict.fromkeys keeps the order, so a label is the same on every run
+        powers_list = [(x, product_list.count(x)) for x in dict.fromkeys(product_list)]
         product = ""
         for symbol, power in powers_list:
             if power == 1:
-                product += "*{0}".format(symbol, power)
-            else:
+                product += "*{0}".format(symbol)
+            elif power < 10:
                 product += "*{0}^{1}".format(symbol, power)
+            else:
+                product += "*{0}^{{{1}}}".format(symbol, power)
         if len(powers_list) == 0:
             return product
         if len(powers_list) == 1:
@@ -256,6 +335,7 @@ class Unit:
                 Check.object_class(i, str, "Numerator symbols")
             for i in denominator:
                 Check.object_class(i, str, "Denominator symbols")
+            numerator, denominator = list(numerator), list(denominator)
             Unit._simplify(numerator, denominator)
             self.numerator = numerator
             self.denominator = denominator
@@ -269,8 +349,7 @@ class Unit:
                 return (sorted(self.numerator) == sorted(other.numerator)) and (
                     sorted(self.denominator) == sorted(other.denominator)
                 )
-            else:
-                False
+            return False
 
         def __len__(self):
             return len(self.numerator) + len(self.denominator)
@@ -317,11 +396,28 @@ class Unit:
             return NotImplemented
 
         def __pow__(self, exponent):
-            if isinstance(exponent, int):
-                return Unit.Symbol(
-                    exponent * self.numerator, exponent * self.denominator
-                )
+            if isinstance(exponent, Real):
+                return Unit.Symbol(*self._raise(exponent))
             return NotImplemented
+
+        def _raise(self, exponent):
+            """Returns the numerator and denominator raised to an exponent"""
+            exponent = Fraction(exponent).limit_denominator(1000)
+            raised = []
+            for symbols in (self.numerator, self.denominator):
+                new_symbols = []
+                for symbol in dict.fromkeys(symbols):
+                    count = symbols.count(symbol) * abs(exponent)
+                    if count.denominator != 1:
+                        raise ValueError(
+                            "Cannot raise {0} to the power {1}, the result would "
+                            "have a fractional power of {2}".format(
+                                self, exponent, symbol
+                            )
+                        )
+                    new_symbols += int(count) * [symbol]
+                raised.append(new_symbols)
+            return raised if exponent >= 0 else raised[::-1]
 
         @staticmethod
         def _simpler_than(symbol1, symbol2):
@@ -384,10 +480,8 @@ class Unit:
             return NotImplemented
 
         def __pow__(self, exponent):
-            if isinstance(exponent, int):
-                return Unit.Dimension(
-                    exponent * self.numerator, exponent * self.denominator
-                )
+            if isinstance(exponent, Real):
+                return Unit.Dimension(*self._raise(exponent))
             return NotImplemented
 
         @staticmethod
@@ -501,8 +595,10 @@ class Unit:
             return NotImplemented
 
         def __pow__(self, exponent):
-            if isinstance(exponent, int):
+            if isinstance(exponent, Real):
                 new_power = exponent * self.power
+                if new_power == int(new_power):
+                    new_power = int(new_power)
                 new_symbol = self.SI_prefixes()[
                     self._find_closest_SI_power_index(new_power)
                 ]
@@ -585,6 +681,19 @@ class Unit:
             return Unit.Prefix.SI_prefixes().index(prefix)
 
     class Collection:
+        """
+        A system of units. Units given without a name are used for every quantity of
+        their dimension, and the last one given for a dimension is the one used.
+        Units given as keyword arguments are looked up by that name.
+
+            lab = Unit.Collection(SI.m("m"), SI.Pa("M"), MiscUnits.celsius())
+            data.to(lab)
+
+        Quantities whose dimension is not in the collection are converted using
+        the units of length, mass, time etc. that are, so the collection above
+        measures areas in mm^2.
+        """
+
         def __init__(self, *args, **kwargs) -> None:
             self.shape = None
             self.dict = {}
@@ -593,19 +702,68 @@ class Unit:
 
         def append(self, *args, **kwargs):
             for key in kwargs.keys():
-                Check.object_class(kwargs[key], (Unit, MiscUnit), "keyword argument")
-                self.dict[key] = kwargs[key]
-                self.symbol_dict[key] = kwargs[key].__str__()
+                self._check_unit(kwargs[key], "keyword argument")
+                self._set(key, kwargs[key])
             for argument in args:
-                Check.object_class(argument, (Unit, MiscUnit), "argument")
-                if isinstance(argument, Unit):
-                    self.dict[argument.dimension.symbol] = argument
-                    self.symbol_dict[argument.dimension.symbol] = argument.__str__()
-                else:
-                    self.dict[argument.SI_unit.dimension.symbol] = argument
-                    self.symbol_dict[argument.SI_unit.dimension.symbol] = (
-                        argument.symbol.__str__()
-                    )
+                self._check_unit(argument, "argument")
+                dimension = self._dimension_of(argument)
+                key = self._find_dimension(dimension)
+                self._set(dimension.symbol if key is None else key, argument)
+
+        @staticmethod
+        def _check_unit(unit, name, error_msg=None):
+            Check.object_class_validity(unit, [Unit, MiscUnit], name, error_msg)
+
+        def _set(self, key, unit):
+            self.dict[key] = unit
+            self.symbol_dict[key] = unit.__str__()
+
+        @staticmethod
+        def _dimension_of(unit):
+            return unit.dimension if isinstance(unit, Unit) else unit.SI_unit.dimension
+
+        def _find_dimension(self, dimension):
+            """
+            Finds the key of the unit used for a dimension. The order in which a
+            dimension is written does not matter, N*m and m*N are the same.
+            """
+            if dimension.symbol in self.dict:
+                return dimension.symbol
+            for key, unit in self.dict.items():
+                unit_dimension = self._dimension_of(unit)
+                if unit_dimension == dimension and unit_dimension.symbol == key:
+                    return key
+            return None
+
+        def unit_for(self, unit):
+            """
+            Returns the unit that this collection measures the given unit's
+            dimension in, or None if the collection has no unit related to it
+            """
+            self._check_unit(unit, "unit")
+            dimension = self._dimension_of(unit)
+            key = self._find_dimension(dimension)
+            if key is not None:
+                return self.dict[key]
+
+            bases = {}
+            for base in dimension.numerator + dimension.denominator:
+                # a scale with an offset, such as °C, cannot be part of a product
+                if base in self.dict:
+                    base_unit = self.dict[base]
+                    if isinstance(base_unit, Unit) or base_unit.is_linear():
+                        bases[base] = base_unit
+            if len(bases) == 0:
+                return None
+
+            result = None
+            for base in dimension.numerator:
+                base_unit = bases.get(base, _base_SI_unit(base))
+                result = base_unit if result is None else result * base_unit
+            for base in dimension.denominator:
+                base_unit = bases.get(base, _base_SI_unit(base))
+                result = 1 / base_unit if result is None else result / base_unit
+            return result
 
         def __getitem__(self, key):
             Check.validity(key, "given key", self.dict.keys())
@@ -613,13 +771,12 @@ class Unit:
 
         def __setitem__(self, key, value):
             Check.validity(key, "given key", self.dict.keys())
-            Check.object_class(
+            self._check_unit(
                 value,
-                (Unit, MiscUnit),
                 "value",
                 "To change a key in a Unit.Collection, the value given must be a Unit or a MiscUnit",
             )
-            self.dict[key] = value
+            self._set(key, value)
 
         def __contains__(self, item):
             return item in self.dict.keys()
@@ -628,7 +785,26 @@ class Unit:
             return self.symbol_dict.__str__()
 
 
+def _base_SI_unit(dimension: str):
+    symbol, prefix = {
+        "length": ("m", ""),
+        "mass": ("g", "k"),
+        "time": ("s", ""),
+        "temperature": ("K", ""),
+        "current": ("A", ""),
+        "amount": ("mol", ""),
+        "luminousity": ("cd", ""),
+    }[dimension]
+    return Unit(Unit.Symbol([symbol]), Unit.Dimension([dimension]), Unit.Prefix(prefix))
+
+
 class MiscUnit:
+    """
+    This is a class for defining units outside of SI by how their values convert to
+    and from an SI unit. Units that are a multiple of an SI unit are easier to define
+    with MiscUnit.from_factor, and can be multiplied, divided and raised to powers.
+    """
+
     def __init__(
         self,
         symbol: Unit.Symbol,
@@ -644,14 +820,90 @@ class MiscUnit:
         self.convert_to_SI = convert_to_SI
         self.convert_from_SI = convert_from_SI
 
+    @staticmethod
+    def from_factor(symbol, SI_unit: Unit, factor: float):
+        """
+        Defines a unit that is a multiple of an SI unit, for example
+        MiscUnit.from_factor("in", SI.m("c"), 2.54)
+        """
+        if isinstance(symbol, str):
+            symbol = Unit.Symbol([symbol])
+        return MiscUnit(
+            symbol=symbol,
+            SI_unit_counterpart=SI_unit,
+            convert_to_SI=lambda x: x * factor,
+            convert_from_SI=lambda x: x / factor,
+        )
+
+    def is_linear(self):
+        """
+        Whether the unit is a multiple of its SI unit, unlike °C, which has an offset
+        """
+        zero, one, two = [self.convert_to_SI(x) for x in (0.0, 1.0, 2.0)]
+        return bool(zero == 0 and np.isclose(two, 2 * one, rtol=1e-12, atol=0))
+
     def __eq__(self, other):
         if isinstance(other, MiscUnit):
             if (self.SI_unit == other.SI_unit) == 1 and self.symbol == other.symbol:
                 return True
             else:
                 return False
-        else:
-            NotImplemented
+        return NotImplemented  # a Unit compares itself to the SI unit
+
+    def __str__(self):
+        return self.symbol.__str__()
+
+    def __repr__(self):
+        return "<MiscUnit {0}>".format(self)
 
     def plot_symbol(self):
         return "${0}$".format(self.symbol._symbol_with_powers())
+
+    @staticmethod
+    def _parts(unit):
+        """Returns the symbol, SI unit and factor of a unit used in a product"""
+        if isinstance(unit, Unit):
+            attached = Unit._attach_prefix(unit.alternate_prefix, unit.alternate_symbol)
+            if attached is not None and attached[2] == "":
+                symbol = Unit.Symbol(attached[0], attached[1])
+            else:
+                symbol = Unit.Symbol([str(unit)])
+            return symbol, unit, 1.0
+        if not unit.is_linear():
+            raise ValueError(
+                "{0} is not a multiple of an SI unit, so it cannot be part of "
+                "another unit".format(unit)
+            )
+        return unit.symbol, unit.SI_unit, unit.convert_to_SI(1.0)
+
+    def __mul__(self, other):
+        if isinstance(other, (Unit, MiscUnit)):
+            symbol, SI_unit, factor = self._parts(self)
+            other_symbol, other_SI_unit, other_factor = self._parts(other)
+            return MiscUnit.from_factor(
+                symbol * other_symbol, SI_unit * other_SI_unit, factor * other_factor
+            )
+        return NotImplemented
+
+    def __rmul__(self, other):
+        return self * other
+
+    def __truediv__(self, other):
+        if isinstance(other, (Unit, MiscUnit)):
+            return self * other**-1
+        return NotImplemented
+
+    def __rtruediv__(self, other):
+        if isinstance(other, Unit):
+            return self**-1 * other
+        elif isinstance(other, (int, float)) and other == 1:
+            return self**-1
+        return NotImplemented
+
+    def __pow__(self, exponent):
+        if isinstance(exponent, Real):
+            symbol, SI_unit, factor = self._parts(self)
+            return MiscUnit.from_factor(
+                symbol**exponent, SI_unit**exponent, factor**exponent
+            )
+        return NotImplemented

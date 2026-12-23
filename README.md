@@ -161,6 +161,47 @@ Every object supports a shared texture/finish API:
 
 Most numeric attributes accept either a static value or a time-varying callable, so scenes can be animated across frames.
 
+### Data with units
+
+`Measured` wraps numbers or NumPy arrays with a unit. Arithmetic, comparisons and NumPy functions then work on data in different units without converting it first, and raise an error if the units do not match:
+
+```python
+import numpy as np
+from svt import SI, Measured, MiscUnits, Unit
+
+force = Measured(np.array([1.0, 2.0, 3.0]), SI.N("k"))
+area = Measured(25.0, SI.m("m") ** 2)
+
+stress = force / area
+stress.to(SI.Pa("M"))  # [ 40.  80. 120.] MPa
+stress.to(MiscUnits.psi())
+np.mean(stress) > Measured(1.0, MiscUnits.atm())  # True
+```
+
+`to` returns a converted copy, and `value` is the plain array in the current unit.
+
+`SI` has the SI base units and the named derived units, all with an optional prefix, and `MiscUnits` has common units outside of SI. Define your own with `MiscUnit.from_factor("in", SI.m("c"), 2.54)`, and combine units with `*`, `/` and `**`.
+
+A `Unit.Collection` is your own system of units. Converting to it picks the right unit for every quantity, including ones you did not list, such as areas in mm^2 here:
+
+```python
+lab = Unit.Collection(SI.m("m"), SI.Pa("M"), MiscUnits.minute(), MiscUnits.celsius())
+```
+
+`Measured.Point`, `Measured.Curve` and `Measured.Surface` group 2 or 3 measured components. Convert a whole dataset to a system of units, to the units of another dataset, or one component at a time:
+
+```python
+curve = Measured.Curve(
+    x=Measured(np.array([0.0, 1.0, 2.0]), MiscUnits.hour()),
+    y=Measured(np.array([68.0, 86.0, 104.0]), MiscUnits.fahrenheit()),
+)
+curve.to(lab)  # minutes and °C
+curve.to(x=SI.s("k"))
+Measured.Curve.max(curve, curve.to(lab))  # the curves can be in different units
+```
+
+Temperatures in °C and °F have an offset, so sums and differences of them are in K: 30 °C - 10 °C is 20 K.
+
 ## License
 
 TBD.
