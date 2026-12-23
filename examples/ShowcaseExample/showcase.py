@@ -182,6 +182,10 @@ if __name__ == "__main__":
     scene, camera_id = build_showcase_scene()
     scene.export("my_scene")  # export feature for saving scenes
     loade_scene = Scene.load("my_scene.gz")  # load feature
+    # interactive page, open showcase.html in a browser (does not need POV-Ray)
+    loade_scene.render_interactive(
+        "showcase", times=[frame / 20 for frame in range(100)]
+    )
     loade_scene.render_video(
         output_images_directory="",
         rendering_name="showcase",
