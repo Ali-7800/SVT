@@ -96,6 +96,57 @@ scene.export_json("my_scene", times=[frame / 20 for frame in range(100)])  # my_
 
 A fixed value is stored once, and a function of time is stored as `{"frames": [...]}` with one entry per time. Image and bump maps are stored as file paths, so serve those files next to the viewer. `Scene.generate_data` returns the same data as a dictionary, and its docstring describes the format.
 
+### Plots with units
+
+Figures plot measured data in the units you choose. Data in any compatible unit is converted for you, so datasets recorded in different units can share one figure:
+
+```python
+import numpy as np
+from svt import SI, MatplotlibFigure, Measured
+
+figure = MatplotlibFigure(x_unit=SI.m("m"), y_unit=SI.Pa("M"), title="Tensile test")
+curve = Measured.Curve(
+    x=Measured(np.array([0, 1e-4, 2e-4]), SI.m()),
+    y=Measured(np.array([0, 2e8, 3e8]), SI.Pa()),
+)
+figure.plotCurve(curve, "steel", x_label="Extension", y_label="Stress")  # mm and MPa
+figure.save_image("tensile_test.png")
+```
+
+`plotPoint`, `plotCurve`, `plotSurface` and `plotCurvesAsShadedRegion` work the same on both kinds of figure. Add a `z_unit` for a 3D figure.
+
+- `MatplotlibFigure` makes images with `save_image` and videos with `save_video`. Pass `axes=` to draw on axes of your own.
+- `PlotlyFigure` makes interactive plots that you can zoom, rotate and hover. `save_html` writes a page that opens without an internet connection.
+
+As with scenes, you can pass a function of time instead of data. `animate` chooses the times to show, which gives a video with matplotlib, and a play button and time slider with plotly:
+
+```python
+figure.plotCurve(lambda t: Measured.Curve(...), "simulation")
+figure.animate(times=[frame / 20 for frame in range(100)], fps=20, time_unit=SI.s())
+```
+
+Both kinds of figure can go on a [dashboard](#dashboards) with `add_plot`, and their `figure` attribute holds the underlying matplotlib or plotly figure. See `examples/PlottingExample` for all three kinds of plots.
+
+### Dashboards
+
+`Dashboard` puts scenes and plots together on one page, using [Dash](https://dash.plotly.com/):
+
+```python
+from svt import Dashboard
+
+dashboard = Dashboard("Pendulum")
+dashboard.add_scene(scene, times=[frame / 20 for frame in range(100)], title="Motion")
+dashboard.add_plot(figure, title="Energy", follow_time=True)
+dashboard.run()  # open http://127.0.0.1:8050
+```
+
+- `add_scene` shows a scene as in `render_interactive`. Playing or scrubbing one scene moves every other scene to the same time.
+- `add_plot` takes a plotly figure, which stays interactive, or a matplotlib figure, which is shown as an image. With `follow_time=True`, a plotly figure marks the current time of the scenes on its x axis.
+- `add_image` shows an image file, such as a frame rendered with POV-Ray, and `add_text` shows Markdown.
+- `add_component` takes any Dash component, and `dashboard.app` is the Dash app, so you can add your own controls and callbacks.
+
+Panels fill a grid of 12 columns in the order you add them, and `width` sets how many columns a panel takes. See `examples/DashboardExample` for a complete dashboard.
+
 ### Available objects
 
 - **Primitives**: `Sphere`, `Cylinder`, `Cone`, `Plane`, `SphereSweep`, `Mesh`

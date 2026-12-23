@@ -11,6 +11,7 @@ from svt.plotting.plotting import (
     Figure,
     MatplotlibFigure,
 )
+from svt.plotting.plotly_figure import PlotlyFigure
 from svt.data.units import (
     Unit,
     MiscUnit,
@@ -20,3 +21,4 @@ from svt.data.unit_collections import (
     MiscUnits,
 )
 from svt.data.measured_data import Measured
+from svt.dashboard.dashboard import Dashboard

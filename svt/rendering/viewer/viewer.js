@@ -948,6 +948,28 @@
       requestRender();
     }
 
+    // --- Shared time, when the page is embedded in another one ---
+
+    const embedded = window.parent !== window;
+    // Times received before the page around has accepted an action are outdated.
+    let unaccepted = 0;
+
+    function sendTime(event) {
+      if (!embedded) return;
+      if (event === "control") unaccepted += 1;
+      window.parent.postMessage({ source: "svt-scene", event, time: data.times[frame] }, "*");
+    }
+
+    function receiveTime(time) {
+      if (unaccepted > 0) return;
+      setPlaying(false);
+      let nearest = 0;
+      data.times.forEach((value, i) => {
+        if (Math.abs(value - time) < Math.abs(data.times[nearest] - time)) nearest = i;
+      });
+      if (nearest !== frame) setFrame(nearest);
+    }
+
     let playing = false;
     let frameStart = 0;
     const frameDuration = (index) => {
@@ -965,7 +987,10 @@
         frameStart += frameDuration(next);
         next = next === lastFrame ? 0 : next + 1;
       }
-      if (next !== frame) setFrame(next);
+      if (next !== frame) {
+        setFrame(next);
+        sendTime("time");
+      }
       requestAnimationFrame(advance);
     }
 
@@ -989,8 +1014,12 @@
     element("slider").addEventListener("input", () => {
       setPlaying(false);
       setFrame(Number(element("slider").value));
+      sendTime("control");
     });
-    element("play").addEventListener("click", () => setPlaying(!playing));
+    element("play").addEventListener("click", () => {
+      setPlaying(!playing);
+      sendTime("control");
+    });
 
     view.prepend(renderer.domElement);
     setFrame(0);
@@ -1006,6 +1035,14 @@
     }
     new ResizeObserver(resize).observe(view);
     element("message").hidden = true;
+
+    window.addEventListener("message", (event) => {
+      if (!embedded || event.source !== window.parent) return;
+      if (!event.data || event.data.source !== "svt-dashboard") return;
+      if (event.data.event === "accepted") unaccepted -= 1;
+      else if (event.data.event === "time") receiveTime(event.data.time);
+    });
+    sendTime("ready");
   }
 
   start().catch((error) => {
