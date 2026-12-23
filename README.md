@@ -96,6 +96,20 @@ scene.export_json("my_scene", times=[frame / 20 for frame in range(100)])  # my_
 
 A fixed value is stored once, and a function of time is stored as `{"frames": [...]}` with one entry per time. Image and bump maps are stored as file paths, so serve those files next to the viewer. `Scene.generate_data` returns the same data as a dictionary, and its docstring describes the format.
 
+### Available objects
+
+- **Primitives**: `Sphere`, `Cylinder`, `Cone`, `Plane`, `SphereSweep`, `Mesh`
+- **Stage**: `Scene` (cameras, lights, and the objects to render)
+
+Every object supports a shared texture/finish API:
+
+- `color`, `transmit` — base pigment
+- `image_map` — UV/planar/spherical/cylindrical/torus image textures
+- `bump_map` — normal mapping
+- `finish` — `ambient`, `diffuse`, `specular`, `roughness`, `phong`, `metallic`, `reflection`, `iridescence`, and related parameters
+
+Most numeric attributes accept either a static value or a time-varying callable, so scenes can be animated across frames.
+
 ### Data with units
 
 `Measured` wraps numbers or NumPy arrays with a unit. Arithmetic, comparisons and NumPy functions then work on data in different units without converting it first, and raise an error if the units do not match:
@@ -136,20 +150,6 @@ Measured.Curve.max(curve, curve.to(lab))  # the curves can be in different units
 ```
 
 Temperatures in °C and °F have an offset, so sums and differences of them are in K: 30 °C - 10 °C is 20 K.
-
-### Available objects
-
-- **Primitives**: `Sphere`, `Cylinder`, `Cone`, `Plane`, `SphereSweep`, `Mesh`
-- **Stage**: `Scene` (cameras, lights, and the objects to render)
-
-Every object supports a shared texture/finish API:
-
-- `color`, `transmit` — base pigment
-- `image_map` — UV/planar/spherical/cylindrical/torus image textures
-- `bump_map` — normal mapping
-- `finish` — `ambient`, `diffuse`, `specular`, `roughness`, `phong`, `metallic`, `reflection`, `iridescence`, and related parameters
-
-Most numeric attributes accept either a static value or a time-varying callable, so scenes can be animated across frames.
 
 ## License
 
