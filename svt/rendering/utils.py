@@ -49,6 +49,31 @@ def _bool_property(attr, default=False):
     return property(getter, setter, deleter)
 
 
+def to_plain_numbers(value):
+    """Convert a number or array-like of numbers to built-in Python numbers
+    (nested lists for arrays), so it can be written as standard JSON.
+
+    Raises ValueError for NaN and infinity, which JSON cannot represent.
+    """
+    array = np.asarray(value)
+    if array.dtype == object:  # e.g. fractions.Fraction, which is a Real
+        array = array.astype(float)
+    if not np.all(np.isfinite(array)):
+        raise ValueError("NaN and infinite values cannot be exported")
+    return array.tolist()
+
+
+def sample_properties(owner, names, times):
+    """Sample several TimeCallable attributes of ``owner``, keyed by name."""
+    data = {}
+    for name in names:
+        try:
+            data[name] = getattr(owner, name).sample(times)
+        except ValueError as exc:
+            raise ValueError(f"{type(owner).__name__}.{name}: {exc}") from exc
+    return data
+
+
 _VALID_MAP_SUFFIXES = (
     ".gif",
     ".png",
@@ -133,6 +158,22 @@ class TimeCallable:
     def __call__(self, time: float) -> Any:
         """Evaluate the array at the given time."""
         return self._callable_array(time)
+
+    def sample(self, times):
+        """Return this value as plain numbers for the given times.
+
+        A fixed value is returned once, as is. A function of time is returned
+        as ``{"frames": [...]}`` with one entry per time.
+        """
+        source = self.array
+        while isinstance(source, TimeCallable):  # e.g. sphere.color = other.color
+            source = source.array
+        if not self._callable_condition(source):
+            return self._to_plain(source)
+        return {"frames": [self._to_plain(self(time)) for time in times]}
+
+    def _to_plain(self, value):
+        return to_plain_numbers(value)
 
     @staticmethod
     def _make_array_function(array):
@@ -248,6 +289,10 @@ class TimeVecMN(TimeCallable):
     def __init__(self, input_array, m=3) -> None:
         self.m = m
         super().__init__(input_array)
+
+    def _to_plain(self, value):
+        """Export one row per column of the M×N array, e.g. [x, y, z] points."""
+        return to_plain_numbers(np.asarray(value).T)
 
     def shape_condition(self, array) -> bool:
         """
@@ -388,6 +433,10 @@ class TimeIndexMN(TimeCallable):
     def __init__(self, input_array, m) -> None:
         self.m = m
         super().__init__(input_array)
+
+    def _to_plain(self, value):
+        """Export one row per column of the M×N array, e.g. [x, y, z] points."""
+        return to_plain_numbers(np.asarray(value).T)
 
     def shape_condition(self, array) -> bool:
         """

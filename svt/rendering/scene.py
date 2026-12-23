@@ -1,3 +1,4 @@
+import json
 import multiprocessing
 import os
 from functools import partial
@@ -12,6 +13,8 @@ from svt.rendering.utils import (
     _wrapped_property,
     _bool_property,
     _extension_from_path,
+    sample_properties,
+    to_plain_numbers,
 )
 import dill
 import gzip
@@ -58,6 +61,18 @@ class Scene(Stage):
             lines.append(self.finish.generate_script(time))
             lines.append("}")
             return "\n".join(lines)
+
+        def _generate_common_data(self, type_name, times):
+            """Exported fields shared by every object: identity and texture."""
+            return {
+                "type": type_name,
+                "name": self.name,
+                "shadow": self.shadow,
+                **sample_properties(self, ["color", "transmit"], times),
+                "image_map": self.image_map.generate_data(),
+                "bump_map": self.bump_map.generate_data(),
+                "finish": self.finish.generate_data(times),
+            }
 
         color = _wrapped_property("color", TimeVecN, [0, 0, 0])
         transmit = _wrapped_property("transmit", TimeScalar, 0)
@@ -125,6 +140,11 @@ class Scene(Stage):
                     }}
                 """
 
+            def generate_data(self):
+                if self.path == "":
+                    return None
+                return {"path": self.path, "type": self.type}
+
         class BumpMap:
             """Bump/normal map texture (POV-Ray `normal { bump_map { ... } }`)."""
 
@@ -175,6 +195,11 @@ class Scene(Stage):
                     }}
                 """
 
+            def generate_data(self):
+                if self.path == "":
+                    return None
+                return {"path": self.path, "size": to_plain_numbers(self.size)}
+
         class Finish:
             """POV-Ray `finish { ... }` block, including the nested
             `reflection { ... }` and `irid { ... }` sub-blocks."""
@@ -219,6 +244,30 @@ class Scene(Stage):
                 }}
                 """
 
+            def generate_data(self, times):
+                return {
+                    **sample_properties(
+                        self,
+                        [
+                            "ambient",
+                            "diffuse",
+                            "brilliance",
+                            "specular",
+                            "roughness",
+                            "phong",
+                            "phong_size",
+                            "crand",
+                            "reflection",
+                            "iridescence",
+                            "iridescence_thickness",
+                            "iridescence_turbulence",
+                        ],
+                        times,
+                    ),
+                    "metallic": self.metallic,
+                    "metallic_reflection": self.metallic_reflection,
+                }
+
             ambient = _wrapped_property("ambient", TimeScalar, 0.1)
             diffuse = _wrapped_property("diffuse", TimeScalar, 0.6)
             brilliance = _wrapped_property("brilliance", TimeScalar, 1)
@@ -250,6 +299,67 @@ class Scene(Stage):
                 ],
                 file,
             )
+
+    def generate_data(self, times):
+        """Return the whole scene as a JSON-compatible dict sampled at `times`.
+
+        This is the plain-number counterpart of the POV-Ray scripts, meant for
+        viewers outside Python such as ThreeJS.
+
+        Parameters
+        ----------
+        times : iterable of float
+            The times at which functions of time are evaluated, one per frame.
+
+        Returns
+        -------
+        dict
+            - "version": format version, currently 1.
+            - "times": the sampled times.
+            - "background", "cameras", "lights", "objects": the scene contents,
+              using the same names as the Python attributes. Each object has a
+              "type": sphere, cylinder, cone, plane, sphere_sweep or mesh.
+
+        Notes
+        -----
+        - A fixed value is stored once. A function of time is stored as
+          ``{"frames": [...]}``, with one entry per entry of "times".
+        - M×N arrays are stored as N rows, e.g. a list of [x, y, z] points.
+        - Coordinates can be used in ThreeJS unchanged: SVT's POV-Ray camera
+          already renders a right-handed, y-up space.
+        - A camera "angle" is the horizontal field of view in degrees, whereas
+          ThreeJS expects the vertical one. A camera's "lights" are the indices
+          of the lights that illuminate its view.
+        - A plane's "distance" is measured along its normal, so it is the
+          negative of a ThreeJS Plane's constant.
+        - The fourth component of a background or face color is transmittance
+          (0 is opaque), not alpha.
+        - "image_map" takes precedence over a mesh's "face_color", which takes
+          precedence over "color". Maps are stored as paths, not embedded.
+        """
+        times = list(times)
+        if not times:
+            raise ValueError("times must contain at least one time")
+
+        cameras = []
+        for idx, camera in enumerate(self.cameras):
+            light_ids = self._light_assign.get(idx, []) + self._light_assign.get(-1, [])
+            cameras.append({**camera.generate_data(times), "lights": light_ids})
+
+        return {
+            "version": 1,
+            "times": to_plain_numbers(times),
+            "background": self.background.generate_data(times),
+            "cameras": cameras,
+            "lights": [light.generate_data(times) for light in self.lights],
+            "objects": [item.generate_data(times) for item in self.objects],
+        }
+
+    def export_json(self, filename: str, times):
+        """Write `generate_data(times)` to `filename` + ".json"."""
+        data = self.generate_data(times)
+        with open(filename + ".json", "w", encoding="utf-8") as file:
+            json.dump(data, file, allow_nan=False, separators=(",", ":"))
 
     @staticmethod
     def load(filename: str):

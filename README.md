@@ -76,6 +76,16 @@ if __name__ == "__main__":
 
 ```
 
+### Exporting for the browser
+
+`export_json` writes the scene as plain numbers that a ThreeJS (or any other) viewer can read. Functions of time are sampled at the times you pass:
+
+```python
+scene.export_json("my_scene", times=[frame / 20 for frame in range(100)])  # my_scene.json
+```
+
+A fixed value is stored once, and a function of time is stored as `{"frames": [...]}` with one entry per time. Image and bump maps are stored as file paths, so serve those files next to the viewer. `Scene.generate_data` returns the same data as a dictionary, and its docstring describes the format.
+
 ### Available objects
 
 - **Primitives**: `Sphere`, `Cylinder`, `Cone`, `Plane`, `SphereSweep`, `Mesh`

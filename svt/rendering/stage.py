@@ -1,5 +1,12 @@
 from collections import defaultdict
-from svt.rendering.utils import TimeVecN, sf, _bool_property, _wrapped_property
+from svt.rendering.utils import (
+    TimeVecN,
+    sf,
+    _bool_property,
+    _wrapped_property,
+    sample_properties,
+    to_plain_numbers,
+)
 from functools import partial
 
 
@@ -108,6 +115,16 @@ class Stage:
         def generate_script(self, time):
             raise NotImplementedError
 
+        def generate_data(self, times):
+            """Return this object as a JSON-compatible dict sampled at `times`.
+
+            The plain-number counterpart of `generate_script`, see
+            `Scene.generate_data` for the format.
+            """
+            raise NotImplementedError(
+                f"{type(self).__name__} does not implement generate_data"
+            )
+
         def __str__(self):
             return self.str
 
@@ -206,6 +223,12 @@ class Stage:
                     background{{color rgbt {self._fmt_vec(self.color(time), precision=2)}}}
                     """
 
+        def generate_data(self, times):
+            return {
+                **sample_properties(self, ["color"], times),
+                "transparent": self.transparent,
+            }
+
     class Camera(Object):
         """Camera object
 
@@ -249,6 +272,13 @@ class Stage:
                 ]
             )
 
+        def generate_data(self, times):
+            return {
+                "name": self.name,
+                "angle": to_plain_numbers(self.angle),
+                **sample_properties(self, ["location", "look_at", "sky"], times),
+            }
+
     class Light(Object):
         """Light object
 
@@ -280,3 +310,9 @@ class Stage:
                     "}",
                 ]
             )
+
+        def generate_data(self, times):
+            return {
+                **sample_properties(self, ["location", "color"], times),
+                "shadow": self.shadow,
+            }
