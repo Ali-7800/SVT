@@ -7,6 +7,7 @@ from tqdm import tqdm
 from numbers import Real
 from svt.rendering.stage import Stage
 from svt.rendering.renderer import render_povray
+from svt.rendering.interactive import build_page
 from svt.rendering.utils import (
     TimeScalar,
     TimeVecN,
@@ -532,5 +533,44 @@ class Scene(Stage):
 
     def render_interactive(
         self,
+        filename: str,
+        times,
+        title: str | None = None,
+        max_image_size: int = 2048,
     ):
-        return NotImplementedError
+        """Write an interactive page of the scene to `filename` + ".html".
+
+        The page draws the scene with ThreeJS. It can be orbited, played or
+        scrubbed through `times`, and viewed from any of the scene's cameras.
+        Everything is embedded in the one file, so it opens without a server or
+        an internet connection.
+
+        Parameters
+        ----------
+        filename : str
+            Output path without the extension.
+        times : iterable of float
+            The times at which functions of time are evaluated, one per frame.
+            Playback follows them as seconds.
+        title : str, optional
+            Title of the page. [default=the name in `filename`]
+        max_image_size : int
+            Image and bump maps with a longer side are scaled down to this many
+            pixels, to limit the file size. [default=2048]
+
+        Notes
+        -----
+        - Every frame of a moving object is stored, so long animations of large
+          meshes make large files.
+        - The result approximates the POV-Ray render. Planes do not show
+          reflections, transparent objects cast a full shadow or none, and
+          `crand` is ignored. Only the first 8 reflective objects show
+          reflections, and only the first 8 lights cast shadows.
+        """
+        html = build_page(
+            self.generate_data(times),
+            title=os.path.basename(filename) if title is None else title,
+            max_image_size=max_image_size,
+        )
+        with open(filename + ".html", "w", encoding="utf-8") as file:
+            file.write(html)
