@@ -27,6 +27,14 @@ scientific visualization purposes.
 ### Steps
 
 ```bash
+pip install svt-render
+```
+
+The package is called `svt-render` on PyPI, and `svt` in Python: `from svt import Scene`.
+
+To work on SVT itself, clone it instead:
+
+```bash
 git clone https://github.com/Ali-7800/SVT.git
 cd svt
 uv sync
@@ -201,6 +209,13 @@ Measured.Curve.max(curve, curve.to(lab))  # the curves can be in different units
 ```
 
 Temperatures in °C and °F have an offset, so sums and differences of them are in K: 30 °C - 10 °C is 20 K.
+
+## Releasing
+
+1. Change `version` in `pyproject.toml`, run `uv lock`, and merge that into `main`.
+2. Publish a release on GitHub with the tag `v` and that version, such as `v0.1.0`.
+
+The Release workflow then runs the tests, builds the package and publishes it as [svt-render](https://pypi.org/project/svt-render/). This needs a trusted publisher on PyPI for this repository, with the workflow `release.yml` and the environment `pypi`.
 
 ## License
 
