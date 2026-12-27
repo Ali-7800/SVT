@@ -219,4 +219,4 @@ The Release workflow then runs the tests, builds the package and publishes it as
 
 ## License
 
-TBD.
+SVT is released under the [MIT License](https://github.com/Ali-7800/SVT/blob/main/LICENSE).
